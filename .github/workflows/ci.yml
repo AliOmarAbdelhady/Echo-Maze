@@ -180,7 +180,8 @@ jobs:
       - name: Build native_sim (firmware for the simulator)
         run: pio run -e native_sim
       - name: Black-box tests against native_sim
-        run: python -m pytest test -q -p no:cacheprovider
+        # test_scan_stop_latency.py drives the ROS bridge, so it runs in the ROS 2 (bridge) job.
+        run: python -m pytest test -q -p no:cacheprovider --ignore=test/test_scan_stop_latency.py
       - name: Build ESP32 image
         run: |
           cp include/secrets.h.example include/secrets.h
@@ -244,7 +245,13 @@ jobs:
           # Timing-sensitive ROS tests get one retry on shared CI runners; real failures still fail.
           PYTEST=(python3 -m pytest -q -p no:cacheprovider --reruns 1 --reruns-delay 2 -o junit_family=xunit2)
           case "$SUITE" in
-            bridge)    (cd ros2_ws/src/echomaze_bridge && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;
+            bridge)
+              (cd ros2_ws/src/echomaze_bridge && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml")
+              # Bridge + real firmware binary: SCAN stop latency end to end.
+              pip3 install --break-system-packages "platformio==${PLATFORMIO_VERSION}"
+              (cd firmware_esp32 && pio run -e native_sim)
+              "${PYTEST[@]}" firmware_esp32/test/test_scan_stop_latency.py --junitxml=junit-scan-stop.xml
+              ;;
             brain)     (cd ros2_ws/src/echomaze_brain && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;
             ui_bridge) (cd ros2_ws/src/echomaze_ui_bridge && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;
             sim)       (cd ros2_ws/src/echomaze_sim && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;

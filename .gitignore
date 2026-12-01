@@ -156,6 +156,8 @@ ros2_ws/src/echomaze_sim/diagnostics/*
 !ros2_ws/src/echomaze_sim/diagnostics/fw_capture.py
 !ros2_ws/src/echomaze_sim/diagnostics/run_suite_bc_final.py
 !ros2_ws/src/echomaze_sim/diagnostics/run_suite_reval_v2.py
+!ros2_ws/src/echomaze_sim/diagnostics/run_corridor_suite.py
+!ros2_ws/src/echomaze_sim/diagnostics/trace_first_pivot.py
 !ros2_ws/src/echomaze_sim/diagnostics/models/
 !ros2_ws/src/echomaze_sim/diagnostics/models_explicit/
 !ros2_ws/src/echomaze_sim/diagnostics/worlds/
