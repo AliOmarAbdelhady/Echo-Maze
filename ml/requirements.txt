@@ -1,7 +1,7 @@
 # Offline training / evaluation of the EchoMaze ML models (not needed to run the robot:
 # the brain loads the exported JSON models with numpy only).
 #   python3 -m venv .venv-ml && .venv-ml/bin/pip install -r ml/requirements.txt
-numpy>=1.26
+numpy>=2.5.5
 scipy>=1.11
 scikit-learn>=1.4
 lightgbm>=4.3
