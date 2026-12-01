@@ -11,7 +11,7 @@
     "@rc-car/assistant-core": "workspace:*",
     "@rc-car/protocol-codec": "workspace:*",
     "@rc-car/shared-types": "workspace:*",
-    "lucide-react": "^0.475.0",
+    "lucide-react": "^1.83.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "three": "0.170.0"
