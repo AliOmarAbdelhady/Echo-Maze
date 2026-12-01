@@ -2,7 +2,7 @@
 # the brain loads the exported JSON models with numpy only).
 #   python3 -m venv .venv-ml && .venv-ml/bin/pip install -r ml/requirements.txt
 numpy>=1.26
-scipy>=1.11
+scipy>=1.18.1
 scikit-learn>=1.4
 lightgbm>=4.3
 pytest>=8.0
