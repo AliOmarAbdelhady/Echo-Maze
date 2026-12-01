@@ -1,0 +1,12 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {buildWallSegments,robotTransform} from './mazeMesh.js';
+const grid=(value=100)=>({width:5,height:5,resolution:.5,origin:{x:0,y:0,theta:0},data:Array(25).fill(value)});
+const cases=[{rows:0,cols:2,p:1,expected:0},{rows:1,cols:1,p:1,expected:4},{rows:2,cols:2,p:1,expected:12},{rows:1,cols:1,p:0,expected:0},{rows:-1,cols:1,p:1,expected:0}];
+for(const c of cases)test('build wall segment count '+c.rows+'x'+c.cols,()=>assert.equal(buildWallSegments(c.rows,c.cols,grid(),c.p).length,c.expected));
+test('missing map returns empty',()=>assert.deepEqual(buildWallSegments(2,2,null,1),[]));
+test('occupied maps WALL',()=>assert.ok(buildWallSegments(1,1,grid(),1).some(x=>x.state==='WALL')));
+test('unknown maps UNKNOWN',()=>assert.ok(buildWallSegments(1,1,grid(-1),1).every(x=>x.state==='UNKNOWN')));
+test('free edges omitted',()=>assert.equal(buildWallSegments(1,1,grid(0),1).length,0));
+test('segment length follows pitch',()=>assert.ok(buildWallSegments(1,1,grid(),.4).every(x=>x.len===.4)));
+test('pose center and heading zero',()=>assert.deepEqual(robotTransform({row:0,col:1,heading:0},.5),{x:.75,z:-.25,rotY:0}));
+test('pose heading wraps',()=>assert.equal(robotTransform({row:1,col:1,heading:5},1).rotY,Math.PI/2));
+test('pose heading negative wraps',()=>assert.equal(robotTransform({row:1,col:1,heading:-1},1).rotY,3*Math.PI/2));

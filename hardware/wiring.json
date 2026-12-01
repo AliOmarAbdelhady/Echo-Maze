@@ -1,0 +1,2477 @@
+{
+  "version": "3.0.0",
+  "name": "EchoMaze Hardware Wiring Specification (v3.0.0 - simplest single-L298N build)",
+  "target_mcu": "ESP32-S / ESP-WROOM-32 DevKit, 38-pin (owner board; pins silkscreened Pnn = GPIOnn, SVP = GPIO36, SVN = GPIO39). The same GPIO numbers exist on the 30-pin DevKit.",
+  "power_architecture": "6x 18650 3.7 V 1200 mAh cells as 2S3P: all three of the 2-cell series holders joined in parallel: 7.4 V nominal, 8.4 V full, 3600 mAh. Battery (+) -> DC switch -> ONE L298N 12V/VS terminal; battery (-) -> L298N GND. 5V-EN jumper ON: the L298N onboard 78M05 makes 5 V for the breadboard 5 V rail (ESP32 VIN + 3x HC-SR04). The ESP32 3V3 pin feeds the breadboard 3.3 V rail (MPU-6050 only). Left motors in parallel on OUT1/OUT2, right motors in parallel on OUT3/OUT4. One common ground. No buck module, no fuse, no capacitors (design decisions kept). Never 4S (14.8-16.8 V): above 12 V the 78M05 overheats and the 6 V TT motors are overdriven.",
+  "revision_notes": "v3.0.0 (2026-11-24, rewrite of the HW-S1 draft, user request: the simplest wiring that works without problems, for the real ESP32-S board): (1) ONE L298N instead of two; the two right motors share OUT3/OUT4 and the two left motors share OUT1/OUT2 (owner's preference; the firmware already drives both motors of a side with the same direction and duty). (2) 6 motor-control wires: ENA=P18, IN1=P23, IN2=P25, IN3=P4, IN4=P13, ENB=P19 (the same direction pins as v2.2.1). (3) Battery: 6 cells as 2S3P (all 3 owned 2-cell holders in parallel; 7.4 V, 3600 mAh): same voltage the motion is calibrated for, a third of the per-cell current, 3x the run time of one holder. (4) MPU-6050 VCC moved to the ESP32 3.3 V rail (works for every MPU-6050 breakout, I2C lines can never exceed 3.3 V); AD0 left open (GY-521 pulls it down: address 0x68). (5) Kept on purpose because they prevent real failures: 3x echo dividers 1k/2k (HC-SR04 ECHO is 5 V; ESP32 GPIOs are not 5 V tolerant), battery sense divider 100k/33k (firmware WARN/DISARM protects the cells), 2x 10k ENA/ENB pull-downs (no motor twitch while the ESP32 boots). (6) The second L298N is now an unused spare. Sonar, IMU, battery-sense GPIOs unchanged.",
+  "components": [
+    {
+      "id": "esp32",
+      "name": "ESP32-S / ESP32-WROOM-32 DevKit (Universal 38-pin & 30-pin compatible)",
+      "part_number": "ESP-WROOM-32-DEVKIT-38PIN",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "identification_guide": "Universal GPIO layout. Owner board is labelled 'ESP32S' with module ESP-WROOM-32 (38-pin). Pins identified by silkscreen P-numbers (Pnn = GPIOnn), SVP (GPIO36), and SVN (GPIO39). Zero connections on strapping pins (0, 2, 5, 12, 15), internal flash pins (6-11), or PSRAM pins (16-17).",
+      "pins": [
+        {
+          "name": "VIN",
+          "function": "power_in",
+          "voltage": 5.0,
+          "notes": "Connected to Breadboard 5V distribution rail / L298N +5V output (Owner label: VIN or 5V)"
+        },
+        {
+          "name": "GND",
+          "function": "ground",
+          "voltage": 0.0,
+          "notes": "Common star ground reference (Owner label: GND)"
+        },
+        {
+          "name": "3V3",
+          "function": "power_out",
+          "voltage": 3.3,
+          "notes": "Onboard 3.3V LDO output (reserved auxiliary rail) (Owner label: 3V3)"
+        },
+        {
+          "name": "GPIO21",
+          "function": "i2c_sda",
+          "voltage": 3.3,
+          "notes": "Hardware I2C SDA for MPU-6050 (Owner label: P21; 4.7k pullup on GY-521 to 3.3V)"
+        },
+        {
+          "name": "GPIO22",
+          "function": "i2c_scl",
+          "voltage": 3.3,
+          "notes": "Hardware I2C SCL for MPU-6050 (Owner label: P22; 4.7k pullup on GY-521 to 3.3V)"
+        },
+        {
+          "name": "GPIO18",
+          "function": "pwm_out",
+          "voltage": 3.3,
+          "notes": "LEDC Ch0 - Left Motors Speed PWM (L298N ENA) (Owner label: P18) - Clean output"
+        },
+        {
+          "name": "GPIO19",
+          "function": "pwm_out",
+          "voltage": 3.3,
+          "notes": "LEDC Ch1 - Right Motors Speed PWM (L298N ENB) (Owner label: P19) - Clean output"
+        },
+        {
+          "name": "GPIO23",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "Left Motors Forward Direction (L298N IN1) (Owner label: P23) - Clean output"
+        },
+        {
+          "name": "GPIO25",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "Left Motors Reverse Direction (L298N IN2) (Owner label: P25) - Clean output"
+        },
+        {
+          "name": "GPIO4",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "Right Motors Forward Direction (L298N IN3) (Owner label: P4) - Clean output"
+        },
+        {
+          "name": "GPIO13",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "Right Motors Reverse Direction (L298N IN4) (Owner label: P13) - Clean output"
+        },
+        {
+          "name": "GPIO32",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "HC-SR04 Front Sonar Trigger Pulse (10us digital pulse) (Owner label: P32) - Clean output"
+        },
+        {
+          "name": "GPIO34",
+          "function": "gpio_in",
+          "voltage": 3.3,
+          "notes": "Input-only GPI: HC-SR04 Front Echo via 1k/2k divider (3.33V <= 3.6V max) (Owner label: P34)"
+        },
+        {
+          "name": "GPIO33",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "HC-SR04 Left Sonar Trigger Pulse (10us digital pulse) (Owner label: P33) - Clean output"
+        },
+        {
+          "name": "GPIO35",
+          "function": "gpio_in",
+          "voltage": 3.3,
+          "notes": "Input-only GPI: HC-SR04 Left Echo via 1k/2k divider (3.33V <= 3.6V max) (Owner label: P35)"
+        },
+        {
+          "name": "GPIO14",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "HC-SR04 Right Sonar Trigger Pulse (harmless boot clock transient ping into air) (Owner label: P14)"
+        },
+        {
+          "name": "GPIO36",
+          "function": "gpio_in",
+          "voltage": 3.3,
+          "notes": "Input-only GPI (Sensor VP): HC-SR04 Right Echo via 1k/2k divider (3.33V <= 3.6V max) (Owner label: SVP)"
+        },
+        {
+          "name": "GPIO39",
+          "function": "adc_in",
+          "voltage": 2.085,
+          "notes": "Input-only GPI (ADC1_CH3 Sensor VN): Battery voltage divider (100k/33k) (Owner label: SVN)"
+        }
+      ]
+    },
+    {
+      "id": "l298n",
+      "name": "L298N Dual H-Bridge Motor Driver Module (4WD Single-Driver, 5V Rail Source)",
+      "part_number": "L298N-RED-BREAKOUT",
+      "qty": 1,
+      "source": "Owned part (Fut 'L298 Dual Motor Driver Module 2A' #1; module #2 kept as spare)",
+      "jumper_5v_enable": "INSTALLED / ON (Onboard 78M05 powered from VS supplies local VSS and the system +5V rail - no-buck mode)",
+      "vss_logic_supply_source": "Onboard 78M05 from VS (12V terminal); 5V-EN jumper ON (powers this board's VSS logic and the system 5V rail)",
+      "jumper_ena": "REMOVED",
+      "jumper_enb": "REMOVED",
+      "ena_enb_pulldowns": "REQUIRED: 10k Ohm from ENA to GND and 10k Ohm from ENB to GND on this board; holds the bridge disabled while ESP32 pins float during the boot window",
+      "factory_ena_enb_jumpers": "REMOVED (Mandatory: pull off both factory black shunt jumpers across ENA and ENB headers before connecting ESP32 PWM wires; leaving them installed shorts GPIOs 18 and 19 to +5V)",
+      "pins": [
+        {
+          "name": "12V",
+          "function": "motor_power_in",
+          "voltage": 7.4,
+          "notes": "Battery (+) through the DC switch (required); 7.4V nominal, 8.4V max"
+        },
+        {
+          "name": "GND",
+          "function": "ground",
+          "voltage": 0.0,
+          "notes": "Connected to Battery (-) common star ground"
+        },
+        {
+          "name": "5V",
+          "function": "logic_power_out",
+          "voltage": 5.0,
+          "notes": "5V OUTPUT rail feeding breadboard 5V and ESP32 VIN (from onboard 78M05)"
+        },
+        {
+          "name": "ENA",
+          "function": "pwm_in",
+          "voltage": 3.3,
+          "notes": "Left Motors Speed Control (from ESP32 GPIO18 / P18; factory jumper MUST be removed; 10k pull-down to GND)"
+        },
+        {
+          "name": "IN1",
+          "function": "logic_in",
+          "voltage": 3.3,
+          "notes": "Left Motors Forward Direction (from ESP32 GPIO23 / P23)"
+        },
+        {
+          "name": "IN2",
+          "function": "logic_in",
+          "voltage": 3.3,
+          "notes": "Left Motors Reverse Direction (from ESP32 GPIO25 / P25)"
+        },
+        {
+          "name": "IN3",
+          "function": "logic_in",
+          "voltage": 3.3,
+          "notes": "Right Motors Forward Direction (from ESP32 GPIO4 / P4)"
+        },
+        {
+          "name": "IN4",
+          "function": "logic_in",
+          "voltage": 3.3,
+          "notes": "Right Motors Reverse Direction (from ESP32 GPIO13 / P13)"
+        },
+        {
+          "name": "ENB",
+          "function": "pwm_in",
+          "voltage": 3.3,
+          "notes": "Right Motors Speed Control (from ESP32 GPIO19 / P19; factory jumper MUST be removed; 10k pull-down to GND)"
+        },
+        {
+          "name": "OUT1",
+          "function": "motor_out",
+          "voltage": 5.4,
+          "notes": "Left Motors terminal (+) - Front-Left and Rear-Left in parallel"
+        },
+        {
+          "name": "OUT2",
+          "function": "motor_out",
+          "voltage": 5.4,
+          "notes": "Left Motors terminal (-) - Front-Left and Rear-Left in parallel"
+        },
+        {
+          "name": "OUT3",
+          "function": "motor_out",
+          "voltage": 5.4,
+          "notes": "Right Motors terminal (+) - Front-Right and Rear-Right in parallel"
+        },
+        {
+          "name": "OUT4",
+          "function": "motor_out",
+          "voltage": 5.4,
+          "notes": "Right Motors terminal (-) - Front-Right and Rear-Right in parallel"
+        }
+      ]
+    },
+    {
+      "id": "motors",
+      "name": "Yellow TT DC Gear Motors (4WD Skid-Steer)",
+      "part_number": "TT-MOTOR-130-1:48",
+      "qty": 4,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "FL+",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Front-Left motor positive terminal to L298N OUT1"
+        },
+        {
+          "name": "FL-",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Front-Left motor negative terminal to L298N OUT2"
+        },
+        {
+          "name": "RL+",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Rear-Left motor positive terminal to L298N OUT1"
+        },
+        {
+          "name": "RL-",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Rear-Left motor negative terminal to L298N OUT2"
+        },
+        {
+          "name": "FR+",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Front-Right motor positive terminal to L298N OUT3"
+        },
+        {
+          "name": "FR-",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Front-Right motor negative terminal to L298N OUT4"
+        },
+        {
+          "name": "RR+",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Rear-Right motor positive terminal to L298N OUT3"
+        },
+        {
+          "name": "RR-",
+          "function": "motor_terminal",
+          "voltage": 5.4,
+          "notes": "Rear-Right motor negative terminal to L298N OUT4"
+        }
+      ]
+    },
+    {
+      "id": "sonar_front",
+      "name": "HC-SR04 Ultrasonic Distance Sensor (Front Wall Sensing)",
+      "part_number": "HC-SR04",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "VCC",
+          "function": "power_in",
+          "voltage": 5.0,
+          "notes": "Breadboard 5V power rail"
+        },
+        {
+          "name": "TRIG",
+          "function": "pulse_in",
+          "voltage": 3.3,
+          "notes": "From ESP32 GPIO32 / P32"
+        },
+        {
+          "name": "ECHO",
+          "function": "pulse_out",
+          "voltage": 5.0,
+          "notes": "To Front Echo divider 1.0k Ohm top resistor"
+        },
+        {
+          "name": "GND",
+          "function": "ground",
+          "voltage": 0.0,
+          "notes": "Breadboard GND rail"
+        }
+      ]
+    },
+    {
+      "id": "sonar_left",
+      "name": "HC-SR04 Ultrasonic Distance Sensor (Left Wall Sensing)",
+      "part_number": "HC-SR04",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "VCC",
+          "function": "power_in",
+          "voltage": 5.0,
+          "notes": "Breadboard 5V power rail"
+        },
+        {
+          "name": "TRIG",
+          "function": "pulse_in",
+          "voltage": 3.3,
+          "notes": "From ESP32 GPIO33 / P33"
+        },
+        {
+          "name": "ECHO",
+          "function": "pulse_out",
+          "voltage": 5.0,
+          "notes": "To Left Echo divider 1.0k Ohm top resistor"
+        },
+        {
+          "name": "GND",
+          "function": "ground",
+          "voltage": 0.0,
+          "notes": "Breadboard GND rail"
+        }
+      ]
+    },
+    {
+      "id": "sonar_right",
+      "name": "HC-SR04 Ultrasonic Distance Sensor (Right Wall Sensing)",
+      "part_number": "HC-SR04",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "VCC",
+          "function": "power_in",
+          "voltage": 5.0,
+          "notes": "Breadboard 5V power rail"
+        },
+        {
+          "name": "TRIG",
+          "function": "pulse_in",
+          "voltage": 3.3,
+          "notes": "From ESP32 GPIO14 / P14 (harmless boot burst ping into air)"
+        },
+        {
+          "name": "ECHO",
+          "function": "pulse_out",
+          "voltage": 5.0,
+          "notes": "To Right Echo divider 1.0k Ohm top resistor"
+        },
+        {
+          "name": "GND",
+          "function": "ground",
+          "voltage": 0.0,
+          "notes": "Breadboard GND rail"
+        }
+      ]
+    },
+    {
+      "id": "imu",
+      "name": "MPU-6050 6-axis IMU breakout (GY-521)",
+      "part_number": "GY-521-MPU6050",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "VCC",
+          "function": "power_in",
+          "voltage": 3.3,
+          "notes": "Breadboard 3.3 V rail (ESP32 3V3 pin). The GY-521 also accepts 5 V, but 3.3 V works for every MPU-6050 breakout and keeps SDA/SCL at 3.3 V."
+        },
+        {
+          "name": "GND",
+          "function": "ground",
+          "voltage": 0.0,
+          "notes": "Breadboard GND rail"
+        },
+        {
+          "name": "SCL",
+          "function": "i2c_scl",
+          "voltage": 3.3,
+          "notes": "From ESP32 GPIO22 / P22 (onboard 4.7k pullup to 3.3V)"
+        },
+        {
+          "name": "SDA",
+          "function": "i2c_sda",
+          "voltage": 3.3,
+          "notes": "From ESP32 GPIO21 / P21 (onboard 4.7k pullup to 3.3V)"
+        },
+        {
+          "name": "XDA",
+          "function": "aux_i2c",
+          "voltage": 3.3,
+          "notes": "Auxiliary I2C master data (unconnected)"
+        },
+        {
+          "name": "XCL",
+          "function": "aux_i2c",
+          "voltage": 3.3,
+          "notes": "Auxiliary I2C master clock (unconnected)"
+        },
+        {
+          "name": "AD0",
+          "function": "i2c_addr",
+          "voltage": 0.0,
+          "notes": "Leave unconnected: the GY-521 has an onboard pull-down, so the address is 0x68. Only if an I2C scan shows 0x69, wire AD0 to GND."
+        },
+        {
+          "name": "INT",
+          "function": "interrupt",
+          "voltage": 3.3,
+          "notes": "Motion interrupt (unconnected; firmware uses polling)"
+        }
+      ]
+    },
+    {
+      "id": "battery_pack",
+      "name": "6x 18650 Li-ion cells (3.7 V, 1200 mAh) in the 3 two-cell series holders, joined in parallel (2S3P)",
+      "part_number": "18650-2S3P",
+      "qty": 1,
+      "source": "Owned: 3 two-cell series holders and the cells. Use 2 holders in parallel (red to red, black to black). The 3rd holder may be added in parallel (2S3P, 3600 mAh). Never connect holders in series (14.8 V).",
+      "nominal_voltage": 7.4,
+      "max_voltage": 8.4,
+      "cutoff_voltage": 7.0,
+      "capacity_mah": 3600,
+      "pins": [
+        {
+          "name": "B+",
+          "function": "power_out",
+          "voltage": 8.4,
+          "notes": "Battery positive lead through DC toggle switch (>=3A DC) to L298N 12V and battery sense divider"
+        },
+        {
+          "name": "B-",
+          "function": "ground",
+          "voltage": 0.0,
+          "notes": "Battery negative lead connected to L298N GND (common star ground point)"
+        }
+      ],
+      "warning_voltage": 7.2,
+      "cell_capacity_mah": 1200,
+      "notes": "Charge all 4 cells to the same voltage (within 0.1 V) BEFORE putting the two pairs in parallel, or one pair dumps current into the other. Check with a multimeter at the pack leads: 7.4-8.4 V = correct. 14.8-16.8 V = the holder is 4S: STOP, do not connect. 3.7-4.2 V = all parallel: wrong. Check each holder alone first (7.4-8.4 V), then join them in parallel. Recharge when the resting voltage reaches 7.4 V (3.7 V per cell); the firmware warns at 7.2 V and disarms the motors at 7.0 V."
+    },
+    {
+      "id": "breadboard",
+      "name": "Solderless Distribution Breadboard (Half-Size or Full-Size)",
+      "part_number": "BREADBOARD-400-POINT",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "5V",
+          "function": "power_rail",
+          "voltage": 5.0,
+          "notes": "System 5V distribution rail fed by L298N +5V output"
+        },
+        {
+          "name": "GND",
+          "function": "ground_rail",
+          "voltage": 0.0,
+          "notes": "System common star ground rail"
+        },
+        {
+          "name": "3V3",
+          "function": "power_rail",
+          "voltage": 3.3,
+          "notes": "Auxiliary 3.3V reference rail from ESP32 3V3 pin"
+        }
+      ]
+    },
+    {
+      "id": "r_bat_top",
+      "name": "Battery Sense Divider Top Resistor (100k Ohm)",
+      "part_number": "RES-100K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 8.4,
+          "notes": "Connected to Battery (+) after DC switch"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 2.085,
+          "notes": "Divider midpoint connected to ESP32 GPIO39 / SVN"
+        }
+      ]
+    },
+    {
+      "id": "r_bat_bottom",
+      "name": "Battery Sense Divider Bottom Resistor (33k Ohm)",
+      "part_number": "RES-33K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 2.085,
+          "notes": "Connected to divider midpoint and ESP32 GPIO39 / SVN"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 0.0,
+          "notes": "Connected to breadboard GND rail"
+        }
+      ]
+    },
+    {
+      "id": "r_echo_top_front",
+      "name": "Front Echo Divider Top Resistor (1.0k Ohm)",
+      "part_number": "RES-1K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 5.0,
+          "notes": "Connected to Front HC-SR04 ECHO pin"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 3.333,
+          "notes": "Divider midpoint connected to ESP32 GPIO34 / P34"
+        }
+      ]
+    },
+    {
+      "id": "r_echo_bottom_front",
+      "name": "Front Echo Divider Bottom Resistor (2.0k Ohm)",
+      "part_number": "RES-2K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 3.333,
+          "notes": "Connected to divider midpoint and ESP32 GPIO34 / P34"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 0.0,
+          "notes": "Connected to breadboard GND rail"
+        }
+      ]
+    },
+    {
+      "id": "r_echo_top_left",
+      "name": "Left Echo Divider Top Resistor (1.0k Ohm)",
+      "part_number": "RES-1K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 5.0,
+          "notes": "Connected to Left HC-SR04 ECHO pin"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 3.333,
+          "notes": "Divider midpoint connected to ESP32 GPIO35 / P35"
+        }
+      ]
+    },
+    {
+      "id": "r_echo_bottom_left",
+      "name": "Left Echo Divider Bottom Resistor (2.0k Ohm)",
+      "part_number": "RES-2K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 3.333,
+          "notes": "Connected to divider midpoint and ESP32 GPIO35 / P35"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 0.0,
+          "notes": "Connected to breadboard GND rail"
+        }
+      ]
+    },
+    {
+      "id": "r_echo_top_right",
+      "name": "Right Echo Divider Top Resistor (1.0k Ohm)",
+      "part_number": "RES-1K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 5.0,
+          "notes": "Connected to Right HC-SR04 ECHO pin"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 3.333,
+          "notes": "Divider midpoint connected to ESP32 GPIO36 / SVP"
+        }
+      ]
+    },
+    {
+      "id": "r_echo_bottom_right",
+      "name": "Right Echo Divider Bottom Resistor (2.0k Ohm)",
+      "part_number": "RES-2K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 3.333,
+          "notes": "Connected to divider midpoint and ESP32 GPIO36 / SVP"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 0.0,
+          "notes": "Connected to breadboard GND rail"
+        }
+      ]
+    },
+    {
+      "id": "r_pd_ena",
+      "name": "L298N ENA pull-down resistor (10k Ohm)",
+      "part_number": "R-10K-1/4W",
+      "qty": 1,
+      "source": "Owned resistor kit",
+      "value": "10k",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive",
+          "voltage": 3.3,
+          "notes": "To L298N ENA"
+        },
+        {
+          "name": "2",
+          "function": "passive",
+          "voltage": 0.0,
+          "notes": "To breadboard GND"
+        }
+      ]
+    },
+    {
+      "id": "r_pd_enb",
+      "name": "L298N ENB pull-down resistor (10k Ohm)",
+      "part_number": "R-10K-1/4W",
+      "qty": 1,
+      "source": "Owned resistor kit",
+      "value": "10k",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive",
+          "voltage": 3.3,
+          "notes": "To L298N ENB"
+        },
+        {
+          "name": "2",
+          "function": "passive",
+          "voltage": 0.0,
+          "notes": "To breadboard GND"
+        }
+      ]
+    }
+  ],
+  "power_rails": [
+    {
+      "name": "VBAT_RAW",
+      "nominal_voltage": 7.4,
+      "max_voltage": 8.4,
+      "cutoff_voltage": 7.0,
+      "description": "2S3P 3600 mAh battery rail after the DC switch, to the L298N 12V terminal and the battery sense divider top. No wire may bypass the switch."
+    },
+    {
+      "name": "5V_LOGIC",
+      "nominal_voltage": 5.0,
+      "source": "L298N onboard 78M05 linear regulator (5V-EN jumper ON; single-driver no-buck mode)",
+      "description": "5.0 V from the L298N onboard 78M05 (5V-EN jumper ON): breadboard 5 V rail -> ESP32 VIN and the 3x HC-SR04 VCC."
+    },
+    {
+      "name": "3V3_MCU",
+      "nominal_voltage": 3.3,
+      "source": "ESP32 onboard 3.3V LDO",
+      "description": "3.3 V from the ESP32 onboard regulator (3V3 pin) -> breadboard 3.3 V rail -> MPU-6050 VCC only."
+    },
+    {
+      "name": "GND",
+      "voltage": 0.0,
+      "description": "Single unified low-impedance star ground tying Battery (-), L298N GND, ESP32 GND, and breadboard GND."
+    }
+  ],
+  "dropout_and_thermal_audit": {
+    "battery_2s1p_sag_analysis_v2_2_0": {
+      "pack_topology": "2S1P: two 1200 mAh 18650 cells in series holder",
+      "internal_resistance_est_ohms": "0.35 - 0.65 Ohm (including cell internal resistance and holder spring contacts)",
+      "continuous_drive_current_a": "0.8 - 1.2 A total (~400-600 mA per side)",
+      "steady_state_voltage_sag_v": "0.35 - 0.65 V at 1.0 A",
+      "stall_inrush_current_a": "3.2 - 3.6 A total (limited by firmware soft-start ramp MAX_SLEW_PER_STEP=17 at 100 Hz)",
+      "resting_recharge_threshold_v": 7.7
+    },
+    "no_buck_mode_analysis_v2_2_1": {
+      "ruling": "Single L298N onboard 78M05 supplies the system 5V rail (no buck module, zero purchase).",
+      "operating_boundary": "At resting pack voltage >= 7.7 V, motor sag keeps regulator input >= 7.0 V, maintaining full 5.0 V regulation.",
+      "accepted_risk_management": "Below 7.7 V resting, heavy motor stall can dip input below 7.0 V causing logic brownout. Mitigated by firmware soft-start and immediate cell swap policy."
+    },
+    "l298n_78m05_dropout_analysis": {
+      "regulator": "TI LM78M05 / ST L78M05 on single L298N module (system rail source)",
+      "load_current_typical_ma": 238,
+      "load_current_peak_ma": 364,
+      "sonar_current_analysis": "3x HC-SR04 consume 2mA quiescent each (6mA total) and 15mA active ping current. Strictly sequential firing ensures only 1 sensor pings at any instant (19mA total sonar load).",
+      "typical_dropout_v": 1.7,
+      "max_dropout_v": 2.0,
+      "minimum_input_v_for_5v_out": 7.0,
+      "thermal_dissipation_watts_at_8v4": 0.81,
+      "thermal_evaluation": "0.81W at 8.4V max battery on DPAK with PCB copper pour: junction rise ~52.6C, Tj ~77.6C at 25C ambient - safely below the 150C thermal shutdown rating.",
+      "voltage_sag_behavior": "At battery voltage >=7.0V, output is stable 5.0V. At 6.8V, output sags to ~4.8V. Managed by 7.7V resting stop rule."
+    },
+    "esp32_ldo_and_brownout_analysis": {
+      "esp32_internal_ldo": "Onboard 3.3V LDO requires VIN >= 3.6V to maintain 3.3V VDD.",
+      "brownout_detector": "ESP32 hardware brownout detector triggers reset at VDD < 2.80V.",
+      "margin": "78M05 output of 5.0V provides 1.4V overhead above the ESP32 LDO dropout ceiling (3.6V)."
+    },
+    "boot_glitch_and_pulldown_verification": {
+      "st_l298_truth_table": "ST L298 Datasheet Table 6: When VEN=LOW (0V), H-bridge outputs are high-impedance / Fast Stop regardless of IN1-IN4.",
+      "boot_behavior": "ESP32 pins default to high-impedance floating during bootloader initialization. Two 10k pull-down resistors (ENA->GND, ENB->GND) hold enable lines strictly at 0V, preventing any motor twitch.",
+      "direction_pin_safety": "Direction pins (GPIO 23, 25, 4, 13) are non-strapping general outputs. Zero strapping pins (0, 2, 5, 12, 15) connect to motor drivers.",
+      "gpio14_boot_clock_analysis": "GPIO14 emits a high-frequency clock burst during ROM bootloader execution. Connecting GPIO14 to Right Sonar TRIG is certified 100% harmless: it merely triggers a single ultrasonic ping into open air at boot. Zero motor motion."
+    },
+    "future_encoder_upgrade_path": {
+      "reserved_pins": "GPIO 16 and 17 (Owner labels: P16, P17) remain completely free and unconnected in v3.0.0, available for future wheel encoder interrupts."
+    }
+  },
+  "passives_and_alternatives": {
+    "power_switch_v2_2_0": {
+      "status": "REQUIRED (Owned/procured DC toggle switch)",
+      "spec": ">=3A DC rating, wired in series on Battery (+) lead before any load branch.",
+      "purpose": "Provides safe, reliable mechanical power cutoff without wear on battery holder spring clips."
+    },
+    "buck_5v_declined_v2_2_1": {
+      "status": "DECLINED (design final decision: no buck module)",
+      "notes": "System 5V rail is powered directly by L298N onboard 78M05 regulator."
+    },
+    "ena_enb_pulldowns_v2_1_2": {
+      "status": "REQUIRED: 2x 10k Ohm pull-downs (v3.0.0 simplified from 4 to 2)",
+      "spec": "10.0k Ohm 1/4W resistor from ENA to GND and from ENB to GND.",
+      "purpose": "Anchors L298N enable lines to 0V while ESP32 GPIOs float during reset, preventing startup motor twitch."
+    },
+    "motor_noise_caps_declined_v2_2_0": {
+      "status": "DECLINED by owner (Not fitted; keep motor leads short and twisted).",
+      "notes": "Can be added later (0.1 uF ceramic across motor lugs) if brush arcing causes sensor jitter."
+    },
+    "bulk_cap_declined_v2_2_0": {
+      "status": "DECLINED by owner (Not fitted).",
+      "notes": "Transient rail dips managed by firmware soft-start slew rate ramp and 7.7V resting recharge rule."
+    },
+    "inline_fuse_declined_v2_2_0": {
+      "status": "DECLINED by owner (Not fitted).",
+      "notes": "DC switch serves as manual emergency power kill."
+    },
+    "hc_sr04_echo_divider": {
+      "status": "REQUIRED: 3 identical dividers (1.0k Ohm top, 2.0k Ohm bottom)",
+      "r_top_ohms": 1000.0,
+      "r_bottom_ohms": 2000.0,
+      "vout": 3.333,
+      "purpose": "Steps down HC-SR04 5.0V Echo pulse to 3.33V (<=3.60V Espressif datasheet absolute maximum rating) for Front (GPIO34/P34), Left (GPIO35/P35), and Right (GPIO36/SVP)."
+    },
+    "battery_sense_divider": {
+      "status": "REQUIRED: 1 divider (100k Ohm top, 33k Ohm bottom)",
+      "r_top_ohms": 100000.0,
+      "r_bottom_ohms": 33000.0,
+      "vout_at_8v4": 2.084,
+      "vout_at_7v0": 1.737,
+      "purpose": "Steps down raw battery voltage (8.4V max) to safe ADC level (2.08V) on ESP32 ADC1_CH3 (GPIO39/SVN) for software WARN (7.2V) and DISARM (7.0V) protection."
+    }
+  },
+  "connections": [
+    {
+      "from": "battery_pack:B+",
+      "to": "l298n:12V",
+      "signal": "VBAT_RAW",
+      "color": "red",
+      "gauge_awg": 22,
+      "max_current_a": 3.0,
+      "notes": "Raw battery positive terminal connected in series through the required DC power switch (>=3A DC) to L298N 12V terminal. No inline fuse fitted per design decision."
+    },
+    {
+      "from": "battery_pack:B+",
+      "to": "r_bat_top:1",
+      "signal": "VBAT_SENSE",
+      "color": "red",
+      "gauge_awg": 24,
+      "max_current_a": 0.001,
+      "notes": "Battery voltage sense tap taken downstream of the DC switch to feed the 100k/33k voltage divider top resistor."
+    },
+    {
+      "from": "battery_pack:B-",
+      "to": "l298n:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 22,
+      "max_current_a": 3.0,
+      "notes": "Battery negative return lead connected directly to L298N GND screw terminal (core star ground point)."
+    },
+    {
+      "from": "l298n:GND",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 22,
+      "max_current_a": 1.0,
+      "notes": "Heavy gauge ground return tying L298N GND screw terminal to the breadboard common ground rail."
+    },
+    {
+      "from": "esp32:GND",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 24,
+      "max_current_a": 0.5,
+      "notes": "ESP32 main GND pin tied to the breadboard common ground rail (Owner label: GND)."
+    },
+    {
+      "from": "l298n:5V",
+      "to": "breadboard:5V",
+      "signal": "5V_LOGIC",
+      "color": "red",
+      "gauge_awg": 22,
+      "max_current_a": 0.5,
+      "notes": "Regulated 5.0V output from L298N onboard 78M05 linear regulator feeding the breadboard 5V distribution rail."
+    },
+    {
+      "from": "breadboard:5V",
+      "to": "esp32:VIN",
+      "signal": "5V_LOGIC",
+      "color": "red",
+      "gauge_awg": 22,
+      "max_current_a": 0.4,
+      "notes": "5.0V logic rail feeding the ESP32 VIN pin (powers onboard 3.3V LDO; Owner label: VIN or 5V)."
+    },
+    {
+      "from": "esp32:3V3",
+      "to": "breadboard:3V3",
+      "signal": "3V3_MCU",
+      "color": "orange",
+      "gauge_awg": 24,
+      "max_current_a": 0.1,
+      "notes": "Regulated 3.3V rail from ESP32 onboard LDO to breadboard 3.3V distribution rail (auxiliary reference; Owner label: 3V3)."
+    },
+    {
+      "from": "esp32:GPIO18",
+      "to": "l298n:ENA",
+      "signal": "PWM_L",
+      "color": "yellow",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "LEDC Ch0 Left Motors Speed PWM from ESP32 GPIO18 (Owner label: P18) to L298N ENA header pin. Factory jumper REMOVED. 10k pull-down to GND."
+    },
+    {
+      "from": "esp32:GPIO23",
+      "to": "l298n:IN1",
+      "signal": "DIR_L_FWD",
+      "color": "blue",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "Left Motors Forward direction from ESP32 GPIO23 (Owner label: P23) to L298N IN1."
+    },
+    {
+      "from": "esp32:GPIO25",
+      "to": "l298n:IN2",
+      "signal": "DIR_L_REV",
+      "color": "blue",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "Left Motors Reverse direction from ESP32 GPIO25 (Owner label: P25) to L298N IN2."
+    },
+    {
+      "from": "esp32:GPIO4",
+      "to": "l298n:IN3",
+      "signal": "DIR_R_FWD",
+      "color": "green",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "Right Motors Forward direction from ESP32 GPIO4 (Owner label: P4) to L298N IN3."
+    },
+    {
+      "from": "esp32:GPIO13",
+      "to": "l298n:IN4",
+      "signal": "DIR_R_REV",
+      "color": "green",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "Right Motors Reverse direction from ESP32 GPIO13 (Owner label: P13) to L298N IN4."
+    },
+    {
+      "from": "esp32:GPIO19",
+      "to": "l298n:ENB",
+      "signal": "PWM_R",
+      "color": "yellow",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "LEDC Ch1 Right Motors Speed PWM from ESP32 GPIO19 (Owner label: P19) to L298N ENB header pin. Factory jumper REMOVED. 10k pull-down to GND."
+    },
+    {
+      "from": "l298n:OUT1_OUT2",
+      "to": "motor_front_left",
+      "signal": "MOTOR_POWER_L",
+      "color": "grey",
+      "gauge_awg": 22,
+      "max_current_a": 1.2,
+      "notes": "Left Front TT motor leads wired directly into L298N OUT1/OUT2 screw terminals in parallel with Left Rear motor."
+    },
+    {
+      "from": "l298n:OUT1_OUT2",
+      "to": "motor_rear_left",
+      "signal": "MOTOR_POWER_L",
+      "color": "grey",
+      "gauge_awg": 22,
+      "max_current_a": 1.2,
+      "notes": "Left Rear TT motor leads wired directly into L298N OUT1/OUT2 screw terminals in parallel with Left Front motor."
+    },
+    {
+      "from": "l298n:OUT3_OUT4",
+      "to": "motor_front_right",
+      "signal": "MOTOR_POWER_R",
+      "color": "grey",
+      "gauge_awg": 22,
+      "max_current_a": 1.2,
+      "notes": "Right Front TT motor leads wired directly into L298N OUT3/OUT4 screw terminals in parallel with Right Rear motor."
+    },
+    {
+      "from": "l298n:OUT3_OUT4",
+      "to": "motor_rear_right",
+      "signal": "MOTOR_POWER_R",
+      "color": "grey",
+      "gauge_awg": 22,
+      "max_current_a": 1.2,
+      "notes": "Right Rear TT motor leads wired directly into L298N OUT3/OUT4 screw terminals in parallel with Right Front motor."
+    },
+    {
+      "from": "breadboard:3V3",
+      "to": "imu:VCC",
+      "signal": "3V3_MCU",
+      "color": "red",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "3.3 V from the ESP32 3V3 pin (via the breadboard 3.3 V rail) to the MPU-6050 VCC."
+    },
+    {
+      "from": "breadboard:GND",
+      "to": "imu:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 26,
+      "max_current_a": 0.01,
+      "notes": "Common ground for GY-521 MPU-6050."
+    },
+    {
+      "from": "esp32:GPIO21",
+      "to": "imu:SDA",
+      "signal": "I2C_SDA",
+      "color": "magenta",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Hardware I2C Data from ESP32 GPIO21 (Owner label: P21) to MPU-6050 SDA. Onboard 4.7k pullup to 3.3V."
+    },
+    {
+      "from": "esp32:GPIO22",
+      "to": "imu:SCL",
+      "signal": "I2C_SCL",
+      "color": "magenta",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Hardware I2C Clock (400 kHz Fast-Mode) from ESP32 GPIO22 (Owner label: P22) to MPU-6050 SCL. Onboard 4.7k pullup to 3.3V."
+    },
+    {
+      "from": "breadboard:5V",
+      "to": "sonar_front:VCC",
+      "signal": "5V_LOGIC",
+      "color": "red",
+      "gauge_awg": 24,
+      "max_current_a": 0.02,
+      "notes": "5.0V power to Front HC-SR04 ultrasonic rangefinder."
+    },
+    {
+      "from": "breadboard:GND",
+      "to": "sonar_front:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 24,
+      "max_current_a": 0.02,
+      "notes": "Ground return for Front HC-SR04."
+    },
+    {
+      "from": "esp32:GPIO32",
+      "to": "sonar_front:TRIG",
+      "signal": "SONAR_FRONT_TRIG",
+      "color": "cyan",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "10us trigger pulse from ESP32 GPIO32 (Owner label: P32) to Front HC-SR04 TRIG pin."
+    },
+    {
+      "from": "sonar_front:ECHO",
+      "to": "r_echo_top_front:1",
+      "signal": "ECHO_FRONT_5V",
+      "color": "white",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "5.0V Echo pulse from Front HC-SR04 to 1.0k resistor leg 1."
+    },
+    {
+      "from": "r_echo_top_front:2",
+      "to": "esp32:GPIO34",
+      "signal": "ECHO_FRONT_3V3",
+      "color": "purple",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "3.33V divided Echo pulse from divider midpoint to ESP32 GPIO34 (Owner label: P34; input-only GPI)."
+    },
+    {
+      "from": "r_echo_top_front:2",
+      "to": "r_echo_bottom_front:1",
+      "signal": "ECHO_FRONT_DIV_MID",
+      "color": "purple",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Divider midpoint joining 1.0k Ohm resistor to 2.0k Ohm resistor."
+    },
+    {
+      "from": "r_echo_bottom_front:2",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Ground return from Front Echo 2.0k bottom resistor leg 2 to breadboard ground rail."
+    },
+    {
+      "from": "breadboard:5V",
+      "to": "sonar_left:VCC",
+      "signal": "5V_LOGIC",
+      "color": "red",
+      "gauge_awg": 24,
+      "max_current_a": 0.02,
+      "notes": "5.0V power to Left HC-SR04 ultrasonic rangefinder."
+    },
+    {
+      "from": "breadboard:GND",
+      "to": "sonar_left:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 24,
+      "max_current_a": 0.02,
+      "notes": "Ground return for Left HC-SR04."
+    },
+    {
+      "from": "esp32:GPIO33",
+      "to": "sonar_left:TRIG",
+      "signal": "SONAR_LEFT_TRIG",
+      "color": "cyan",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "10us trigger pulse from ESP32 GPIO33 (Owner label: P33) to Left HC-SR04 TRIG pin."
+    },
+    {
+      "from": "sonar_left:ECHO",
+      "to": "r_echo_top_left:1",
+      "signal": "ECHO_LEFT_5V",
+      "color": "white",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "5.0V Echo pulse from Left HC-SR04 to 1.0k resistor leg 1."
+    },
+    {
+      "from": "r_echo_top_left:2",
+      "to": "esp32:GPIO35",
+      "signal": "ECHO_LEFT_3V3",
+      "color": "purple",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "3.33V divided Echo pulse from divider midpoint to ESP32 GPIO35 (Owner label: P35; input-only GPI)."
+    },
+    {
+      "from": "r_echo_top_left:2",
+      "to": "r_echo_bottom_left:1",
+      "signal": "ECHO_LEFT_DIV_MID",
+      "color": "purple",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Divider midpoint joining 1.0k Ohm resistor to 2.0k Ohm resistor."
+    },
+    {
+      "from": "r_echo_bottom_left:2",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Ground return from Left Echo 2.0k bottom resistor leg 2 to breadboard ground rail."
+    },
+    {
+      "from": "breadboard:5V",
+      "to": "sonar_right:VCC",
+      "signal": "5V_LOGIC",
+      "color": "red",
+      "gauge_awg": 24,
+      "max_current_a": 0.02,
+      "notes": "5.0V power to Right HC-SR04 ultrasonic rangefinder."
+    },
+    {
+      "from": "breadboard:GND",
+      "to": "sonar_right:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 24,
+      "max_current_a": 0.02,
+      "notes": "Ground return for Right HC-SR04."
+    },
+    {
+      "from": "esp32:GPIO14",
+      "to": "sonar_right:TRIG",
+      "signal": "SONAR_RIGHT_TRIG",
+      "color": "cyan",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Trigger pulse from ESP32 GPIO14 (Owner label: P14) to Right HC-SR04 TRIG pin. Boot clock burst harmlessly pings open air."
+    },
+    {
+      "from": "sonar_right:ECHO",
+      "to": "r_echo_top_right:1",
+      "signal": "ECHO_RIGHT_5V",
+      "color": "white",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "5.0V Echo pulse from Right HC-SR04 to 1.0k resistor leg 1."
+    },
+    {
+      "from": "r_echo_top_right:2",
+      "to": "esp32:GPIO36",
+      "signal": "ECHO_RIGHT_3V3",
+      "color": "purple",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "3.33V divided Echo pulse from divider midpoint to ESP32 GPIO36 (Owner label: SVP; input-only GPI)."
+    },
+    {
+      "from": "r_echo_top_right:2",
+      "to": "r_echo_bottom_right:1",
+      "signal": "ECHO_RIGHT_DIV_MID",
+      "color": "purple",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Divider midpoint joining 1.0k Ohm resistor to 2.0k Ohm resistor."
+    },
+    {
+      "from": "r_echo_bottom_right:2",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 26,
+      "max_current_a": 0.005,
+      "notes": "Ground return from Right Echo 2.0k bottom resistor leg 2 to breadboard ground rail."
+    },
+    {
+      "from": "r_bat_top:2",
+      "to": "esp32:GPIO39",
+      "signal": "VBAT_ADC",
+      "color": "orange",
+      "gauge_awg": 26,
+      "max_current_a": 0.001,
+      "notes": "Divided battery voltage from midpoint to ESP32 GPIO39 (Owner label: SVN; ADC1_CH3). Scaled 8.4V max -> 2.08V."
+    },
+    {
+      "from": "r_bat_top:2",
+      "to": "r_bat_bottom:1",
+      "signal": "VBAT_DIVIDER_MID",
+      "color": "orange",
+      "gauge_awg": 26,
+      "max_current_a": 0.001,
+      "notes": "Battery sense divider midpoint joining 100k Ohm resistor to 33k Ohm resistor."
+    },
+    {
+      "from": "r_bat_bottom:2",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 26,
+      "max_current_a": 0.001,
+      "notes": "Ground return from 33k Ohm bottom resistor leg 2 to breadboard ground rail."
+    },
+    {
+      "from": "l298n:ENA",
+      "to": "r_pd_ena:1",
+      "signal": "PWM_L",
+      "notes": "10k pull-down keeps the left bridge OFF while the ESP32 boots"
+    },
+    {
+      "from": "r_pd_ena:2",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "notes": "Pull-down ground"
+    },
+    {
+      "from": "l298n:ENB",
+      "to": "r_pd_enb:1",
+      "signal": "PWM_R",
+      "notes": "10k pull-down keeps the right bridge OFF while the ESP32 boots"
+    },
+    {
+      "from": "r_pd_enb:2",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "notes": "Pull-down ground"
+    }
+  ],
+  "wire_count_summary": {
+    "power_and_ground_wires": 7,
+    "motor_control_wires": 6,
+    "motor_leads": 8,
+    "imu_wires": 4,
+    "sonar_wires": 15,
+    "battery_sense_wires": 2,
+    "resistors": {
+      "echo_dividers_1k": 3,
+      "echo_dividers_2k": 3,
+      "battery_divider_100k": 1,
+      "battery_divider_33k": 1,
+      "ena_enb_pulldown_10k": 2
+    },
+    "total_jumper_wires": 34,
+    "total_motor_leads": 8,
+    "switch_leads": 2,
+    "note": "Sonar: VCC, GND, TRIG, ECHO->1k, divider middle->ESP32 for each of the 3 sonars. Resistor legs that go into the GND rail are not counted as wires."
+  },
+  "step_by_step_assembly": [
+    "Step 1 - Batteries. Charge the 6 cells to the same voltage. Put 2 in each of the 3 two-cell series holders and join the 3 holders in parallel (3 reds together, 3 blacks together) = 2S3P. Measure the pack leads: 7.4-8.4 V. Fit the switch in the red (+) lead. Switch OFF.",
+    "Step 2 - L298N jumpers. Keep the 5V-EN jumper ON. Pull OFF the two small black jumpers on ENA and ENB.",
+    "Step 3 - Motors. Left-front + left-rear motor wires together into OUT1/OUT2; right-front + right-rear together into OUT3/OUT4. Same colour into the same screw on each side.",
+    "Step 4 - Power. Battery (+) via the switch -> L298N 12V. Battery (-) -> L298N GND. L298N GND -> breadboard GND rail. L298N 5V -> breadboard 5V rail. Breadboard 5V -> ESP32 VIN. Breadboard GND -> ESP32 GND. ESP32 3V3 -> breadboard 3.3 V rail.",
+    "Step 5 - First power test, ESP32 NOT plugged in. Switch ON: breadboard 5V rail must read 4.9-5.1 V. Switch OFF.",
+    "Step 6 - Motor control. P18 -> ENA, P23 -> IN1, P25 -> IN2, P4 -> IN3, P13 -> IN4, P19 -> ENB. 10k from ENA to GND and 10k from ENB to GND.",
+    "Step 7 - Sonars. Each: VCC -> 5V rail, GND -> GND rail, TRIG -> ESP32, ECHO -> 1k -> (middle point -> ESP32) -> 2k -> GND. Front P32/P34, Left P33/P35, Right P14/SVP.",
+    "Step 8 - IMU. VCC -> 3.3 V rail, GND -> GND rail, SDA -> P21, SCL -> P22. Leave XDA, XCL, AD0, INT unconnected.",
+    "Step 9 - Battery sense. Battery (+) after the switch -> 100k -> middle point -> SVN (GPIO39); middle point -> 33k -> GND.",
+    "Step 10 - Check before power: with a multimeter in continuity mode, no beep between 5V and GND, or between battery + and GND. Then switch ON with the wheels in the air."
+  ],
+  "firmware_pins": {
+    "target_profile": "v3.0.0 (single L298N, per-side PWM)",
+    "PIN_MOTOR_L_PWM": 18,
+    "PIN_MOTOR_L_IN1": 23,
+    "PIN_MOTOR_L_IN2": 25,
+    "PIN_MOTOR_R_PWM": 19,
+    "PIN_MOTOR_R_IN1": 4,
+    "PIN_MOTOR_R_IN2": 13,
+    "PIN_SONAR_FRONT_TRIG": 32,
+    "PIN_SONAR_FRONT_ECHO": 34,
+    "PIN_SONAR_LEFT_TRIG": 33,
+    "PIN_SONAR_LEFT_ECHO": 35,
+    "PIN_SONAR_RIGHT_TRIG": 14,
+    "PIN_SONAR_RIGHT_ECHO": 36,
+    "PIN_I2C_SDA": 21,
+    "PIN_I2C_SCL": 22,
+    "PIN_BATTERY_SENSE": 39,
+    "BATTERY_VOLTAGE_WARN_MV": 7200,
+    "BATTERY_VOLTAGE_DISARM_MV": 7000
+  },
+  "build_plan": {
+    "note": "Hole-by-hole build plan rendered by tools/build_wiring_guide.py. Every wiring.json connection must be covered by at least one step (checked by tools/tests/test_wiring_guide.py).",
+    "breadboard": "half-size, 30 rows (1-30), columns a-e and f-j; LEFT red line = 5V, LEFT blue line = GND, RIGHT red line = 3.3V, RIGHT blue line = GND",
+    "esp32_header": {
+      "left": [
+        "3V3",
+        "EN",
+        "SVP",
+        "SVN",
+        "P34",
+        "P35",
+        "P32",
+        "P33",
+        "P25",
+        "P26",
+        "P27",
+        "P14",
+        "P12",
+        "GND",
+        "P13",
+        "SD2",
+        "SD3",
+        "CMD",
+        "5V"
+      ],
+      "right": [
+        "GND",
+        "P23",
+        "P22",
+        "TX",
+        "RX",
+        "P21",
+        "GND",
+        "P19",
+        "P18",
+        "P5",
+        "P17",
+        "P16",
+        "P4",
+        "P0",
+        "P2",
+        "P15",
+        "SD1",
+        "SD0",
+        "CLK"
+      ],
+      "note": "38-pin ESP32-S board seen from the top, antenna at the top, USB at the bottom. Pnn = GPIOnn, SVP = GPIO36, SVN = GPIO39."
+    },
+    "steps": [
+      {
+        "stage": "1. Batteries",
+        "title": "Charge 6 batteries",
+        "kind": "prep",
+        "say": [
+          "Charge all 6 cells (3.7 V, 1200 mAh) until each one reads 4.1 to 4.2 V on the multimeter.",
+          "All 6 must be within 0.05 V of each other. Write the voltage on each cell with a marker."
+        ],
+        "why": "The 3 holders will be joined side by side (parallel). If one holder is fuller than another, a big current rushes between them.",
+        "n": 1,
+        "vis": {
+          "type": "charge"
+        }
+      },
+      {
+        "stage": "1. Batteries",
+        "title": "Check each holder, then join all 3 holders side by side",
+        "kind": "prep",
+        "say": [
+          "You have 3 holders, each with 2 cells. Put 2 charged cells in each holder (6 cells in total).",
+          "Check EACH holder alone first: multimeter red probe on its red wire, black probe on its black wire. It must read 7.4 to 8.4 V. (About 4 V means that holder is wired parallel: do not use it.)",
+          "Now join the 3 holders SIDE BY SIDE: twist the 3 RED wires together, and twist the 3 BLACK wires together. You now have ONE red end and ONE black end. Cover the twists with tape.",
+          "NEVER connect the red of one holder to the black of another: that is 14.8 V or more and burns the driver."
+        ],
+        "why": "Each holder = 2 cells in a row = 7.4 V, the voltage the car is tuned for. Three holders side by side = the same 7.4 V with 3x the capacity (3600 mAh): longer driving and less voltage drop when the motors start, so the ESP32 does not reset.",
+        "shared": "The battery's RED end is now 3 red wires twisted together, and the BLACK end is 3 black wires twisted together.",
+        "n": 2,
+        "vis": {
+          "type": "holders"
+        }
+      },
+      {
+        "stage": "1. Batteries",
+        "title": "Check the battery voltage",
+        "kind": "check",
+        "say": [
+          "Set the multimeter to DC volts (20 V range). Red probe on the red wire, black probe on the black wire.",
+          "Measure the joined red and black ends: 7.4 to 8.4 V = correct. About 15-16 V = the holders are in series: STOP and re-do the previous step."
+        ],
+        "why": "One measurement now prevents burning the driver later.",
+        "n": 3,
+        "vis": {
+          "type": "meter",
+          "p": [
+            "battery:red",
+            "battery:black"
+          ],
+          "read": "8.0 V",
+          "ok": true
+        }
+      },
+      {
+        "stage": "1. Batteries",
+        "title": "Battery red wire -> switch",
+        "kind": "wire",
+        "a": "battery:red",
+        "b": "switch:pin 1",
+        "jumper": "the holders' red wires, twisted together",
+        "colour": "red",
+        "say": [
+          "Connect the twisted RED wires (from all 3 holders) to one pin of the on/off switch (solder it, or use the screw/clip on the switch).",
+          "Turn the switch OFF and keep it OFF until the guide says ON."
+        ],
+        "why": "The switch is your main power button and emergency off.",
+        "n": 4
+      },
+      {
+        "stage": "1. Batteries",
+        "title": "Switch -> L298N screw '12V'",
+        "kind": "wire",
+        "a": "switch:pin 2",
+        "b": "l298n:12V",
+        "jumper": "a thick wire (22 AWG or thicker)",
+        "colour": "red",
+        "covers": [
+          0
+        ],
+        "say": [
+          "Connect the other pin of the switch to the L298N screw terminal marked 12V (sometimes +12V or VCC).",
+          "Loosen the screw, push the bare wire end in, tighten the screw. Pull gently: it must not come out."
+        ],
+        "why": "All motor power enters the driver here.",
+        "n": 5
+      },
+      {
+        "stage": "1. Batteries",
+        "title": "Battery black wire -> L298N screw 'GND'",
+        "kind": "wire",
+        "a": "battery:black",
+        "b": "l298n:GND",
+        "jumper": "the holders' black wires, twisted together",
+        "colour": "black",
+        "covers": [
+          2
+        ],
+        "say": [
+          "Put the twisted BLACK wires (from all 3 holders) into the L298N screw marked GND (the middle screw of the 3-screw block)."
+        ],
+        "why": "This is the ground (minus) of the whole car.",
+        "n": 6
+      },
+      {
+        "stage": "2. Motor driver (L298N) jumpers",
+        "title": "Keep the 5V jumper ON, remove the ENA and ENB jumpers",
+        "kind": "prep",
+        "say": [
+          "Next to the 3 power screws there is a small black jumper marked 5V-EN (or 12V-EN). LEAVE IT ON.",
+          "On the pin row with ENA, IN1, IN2, IN3, IN4, ENB there are two small black jumpers: one on ENA and one on ENB. PULL BOTH OFF. Keep them in a bag.",
+          "After removing them, ENA has 2 bare pins and ENB has 2 bare pins. In Step 'Find the real ENA/ENB pins' you will find which one to use."
+        ],
+        "why": "5V-EN ON: the L298N makes the 5 V for the whole car. ENA/ENB jumpers OFF: the ESP32 controls the speed instead of 'always full speed'.",
+        "n": 7,
+        "vis": {
+          "type": "jumpers"
+        }
+      },
+      {
+        "stage": "3. Motors (2 wires in every motor screw)",
+        "title": "Left-front motor -> OUT1 and OUT2",
+        "kind": "wire",
+        "a": "motor_left_front:red",
+        "b": "l298n:OUT1",
+        "jumper": "the motor's own 2 wires",
+        "colour": "red",
+        "covers": [
+          14,
+          15
+        ],
+        "say": [
+          "Motor on the LEFT FRONT: red wire into screw OUT1, black wire into screw OUT2."
+        ],
+        "why": "Both left motors share one H-bridge, so they always turn together.",
+        "n": 8
+      },
+      {
+        "stage": "3. Motors (2 wires in every motor screw)",
+        "title": "Left-rear motor -> OUT1 and OUT2",
+        "kind": "wire",
+        "a": "motor_left_rear:red",
+        "b": "l298n:OUT1",
+        "jumper": "the motor's own 2 wires",
+        "colour": "red",
+        "covers": [
+          14,
+          15
+        ],
+        "say": [
+          "Motor on the LEFT REAR: red wire into screw OUT1, black wire into screw OUT2."
+        ],
+        "why": "Both left motors share one H-bridge, so they always turn together.",
+        "shared": "Screws OUT1 and OUT2 each take TWO wires: one from the left-front motor and one from the left-rear motor. Twist the two bare ends together, then tighten them under the same screw.",
+        "n": 9
+      },
+      {
+        "stage": "3. Motors (2 wires in every motor screw)",
+        "title": "Right-front motor -> OUT4 and OUT3",
+        "kind": "wire",
+        "a": "motor_right_front:red",
+        "b": "l298n:OUT4",
+        "jumper": "the motor's own 2 wires",
+        "colour": "red",
+        "covers": [
+          16,
+          17
+        ],
+        "say": [
+          "Motor on the RIGHT FRONT: red wire into screw OUT4, black wire into screw OUT3."
+        ],
+        "why": "Both right motors share one H-bridge, so they always turn together.",
+        "n": 10
+      },
+      {
+        "stage": "3. Motors (2 wires in every motor screw)",
+        "title": "Right-rear motor -> OUT4 and OUT3",
+        "kind": "wire",
+        "a": "motor_right_rear:red",
+        "b": "l298n:OUT4",
+        "jumper": "the motor's own 2 wires",
+        "colour": "red",
+        "covers": [
+          16,
+          17
+        ],
+        "say": [
+          "Motor on the RIGHT REAR: red wire into screw OUT4, black wire into screw OUT3."
+        ],
+        "why": "Both right motors share one H-bridge, so they always turn together.",
+        "shared": "Screws OUT4 and OUT3 each take TWO wires: one from the right-front motor and one from the right-rear motor. Twist the two bare ends together, then tighten them under the same screw.",
+        "n": 11
+      },
+      {
+        "stage": "4. Breadboard power lines",
+        "title": "Learn the breadboard (30 seconds)",
+        "kind": "learn",
+        "say": [
+          "Hold the breadboard tall: rows 1 to 30 from top to bottom, letters a b c d e on the left half and f g h i j on the right half.",
+          "In one row, the 5 holes a-b-c-d-e are joined inside. The 5 holes f-g-h-i-j are joined too. The middle gap is NOT joined.",
+          "Each long side has two lines of holes: the RED (+) line and the BLUE (-) line. A whole line is joined top to bottom.",
+          "In this car: LEFT red line = 5 V, LEFT blue line = GND, RIGHT red line = 3.3 V, RIGHT blue line = GND."
+        ],
+        "why": "Knowing which holes are joined is all you need to read the rest of the guide.",
+        "n": 12,
+        "vis": {
+          "type": "learn"
+        }
+      },
+      {
+        "stage": "4. Breadboard power lines",
+        "title": "L298N 'GND' screw -> left blue line",
+        "kind": "wire",
+        "a": "l298n:GND",
+        "b": "rail:L-@1",
+        "jumper": "male-male",
+        "colour": "black",
+        "covers": [
+          3
+        ],
+        "say": [
+          "Male end into the L298N GND screw (together with the battery's black wire), other male end into the LEFT BLUE (-) line, next to row 1."
+        ],
+        "why": "Brings ground to the breadboard.",
+        "shared": "The L298N GND screw now holds TWO wires: the battery black wire and this black jumper.",
+        "n": 13
+      },
+      {
+        "stage": "4. Breadboard power lines",
+        "title": "L298N '5V' screw -> left red line",
+        "kind": "wire",
+        "a": "l298n:5V",
+        "b": "rail:L+@1",
+        "jumper": "male-male",
+        "colour": "red",
+        "covers": [
+          5
+        ],
+        "say": [
+          "Male end into the L298N 5V screw, other male end into the LEFT RED (+) line, next to row 1."
+        ],
+        "why": "The L298N's built-in regulator gives 5 V for the ESP32 and the 3 sonars.",
+        "n": 14
+      },
+      {
+        "stage": "4. Breadboard power lines",
+        "title": "Join the two blue lines",
+        "kind": "wire",
+        "a": "rail:L-@30",
+        "b": "rail:R-@30",
+        "jumper": "male-male",
+        "colour": "black",
+        "say": [
+          "One end in the LEFT BLUE (-) line at row 30, the other end in the RIGHT BLUE (-) line at row 30.",
+          "NEVER join the two RED lines: left red is 5 V, right red is 3.3 V."
+        ],
+        "why": "Both blue lines must be the same ground.",
+        "n": 15
+      },
+      {
+        "stage": "4. Breadboard power lines",
+        "title": "First power test (ESP32 not connected yet)",
+        "kind": "check",
+        "say": [
+          "Switch ON. Multimeter on DC volts: red probe in the LEFT RED line, black probe in the LEFT BLUE line. You must read 4.9 to 5.1 V.",
+          "Switch OFF. If you read 0 V, check the 5V-EN jumper and the battery. If you read more than 5.3 V, stop and re-check the wiring."
+        ],
+        "why": "Proves the 5 V supply works before anything expensive is connected.",
+        "n": 16,
+        "vis": {
+          "type": "meter",
+          "p": [
+            "rail:L+@12",
+            "rail:L-@12"
+          ],
+          "read": "5.0 V",
+          "ok": true,
+          "switch": "on"
+        }
+      },
+      {
+        "stage": "4. Breadboard power lines",
+        "title": "Find the real ENA and ENB pins",
+        "kind": "check",
+        "say": [
+          "Switch ON. Black probe in the LEFT BLUE line. Touch the red probe on each of the 2 bare ENA pins.",
+          "One pin shows about 5 V: that is the 5 V pin. NEVER connect anything to it. The OTHER pin (about 0 V) is the real ENA. Mark it with a pen.",
+          "Do the same for ENB. Switch OFF."
+        ],
+        "why": "ENA/ENB pin order differs between L298N boards. Connecting the ESP32 to the 5 V pin would damage it, so we measure instead of guessing.",
+        "n": 17,
+        "vis": {
+          "type": "enafind"
+        }
+      },
+      {
+        "stage": "5. ESP32 power (3 wires)",
+        "title": "ESP32 '5V' -> left red line",
+        "kind": "wire",
+        "a": "esp32:5V",
+        "b": "rail:L+@28",
+        "jumper": "female-male",
+        "colour": "red",
+        "covers": [
+          6
+        ],
+        "say": [
+          "Female end on the ESP32 pin labelled 5V (some boards say VIN; it is the bottom-left pin, next to CMD). Male end into the LEFT RED (+) line next to row 28."
+        ],
+        "why": "Powers the ESP32 from the car battery.",
+        "n": 18
+      },
+      {
+        "stage": "5. ESP32 power (3 wires)",
+        "title": "ESP32 'GND' -> left blue line",
+        "kind": "wire",
+        "a": "esp32:GND",
+        "b": "rail:L-@28",
+        "jumper": "female-male",
+        "colour": "black",
+        "covers": [
+          4
+        ],
+        "say": [
+          "Female end on the ESP32 GND pin on the LEFT side (between P12 and P13). Male end into the LEFT BLUE (-) line next to row 28."
+        ],
+        "why": "The ESP32 must share the same ground as everything else.",
+        "n": 19
+      },
+      {
+        "stage": "5. ESP32 power (3 wires)",
+        "title": "ESP32 '3V3' -> right red line",
+        "kind": "wire",
+        "a": "esp32:3V3",
+        "b": "rail:R+@28",
+        "jumper": "female-male",
+        "colour": "orange",
+        "covers": [
+          7
+        ],
+        "say": [
+          "Female end on the ESP32 pin labelled 3V3 (top-left pin). Male end into the RIGHT RED (+) line next to row 28."
+        ],
+        "why": "The ESP32 makes clean 3.3 V; the IMU will use it.",
+        "n": 20
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "ESP32 P18 -> breadboard f20",
+        "kind": "wire",
+        "a": "esp32:P18",
+        "b": "bb:f20",
+        "jumper": "female-male",
+        "colour": "green",
+        "covers": [
+          8
+        ],
+        "say": [
+          "Female end on ESP32 pin P18. Male end into breadboard hole f20."
+        ],
+        "why": "Left motors' speed signal.",
+        "n": 21
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "Breadboard g20 -> L298N ENA",
+        "kind": "wire",
+        "a": "bb:g20",
+        "b": "l298n:ENA",
+        "jumper": "female-male",
+        "colour": "green",
+        "covers": [
+          8
+        ],
+        "say": [
+          "Male end into breadboard hole g20. Female end on the REAL ENA pin (the one you marked, NOT the 5 V one)."
+        ],
+        "why": "Left motors' speed signal reaches the driver.",
+        "shared": "Row 20 (f-j) now carries P18, ENA and the 10k resistor: they are all joined there on purpose.",
+        "n": 22
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "10k resistor: j20 -> right blue line",
+        "kind": "resistor",
+        "a": "bb:j20",
+        "b": "rail:R-@20",
+        "covers": [
+          46,
+          47
+        ],
+        "say": [
+          "10k resistor (colour bands brown-black-orange). One leg in hole j20, the other leg in the RIGHT BLUE (-) line next to row 20. Direction does not matter."
+        ],
+        "why": "Keeps the left motors OFF while the ESP32 is starting up (no twitch).",
+        "resistor": {
+          "value": "10k",
+          "bands": [
+            "brown",
+            "black",
+            "orange"
+          ]
+        },
+        "n": 23
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "ESP32 P23 -> L298N IN1",
+        "kind": "wire",
+        "a": "esp32:P23",
+        "b": "l298n:IN1",
+        "jumper": "female-female",
+        "colour": "blue",
+        "covers": [
+          9
+        ],
+        "say": [
+          "Female end on ESP32 pin P23, other female end on the L298N pin IN1. No breadboard."
+        ],
+        "why": "Left motors: forward/backward.",
+        "n": 24
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "ESP32 P25 -> L298N IN2",
+        "kind": "wire",
+        "a": "esp32:P25",
+        "b": "l298n:IN2",
+        "jumper": "female-female",
+        "colour": "blue",
+        "covers": [
+          10
+        ],
+        "say": [
+          "Female end on ESP32 pin P25, other female end on the L298N pin IN2. No breadboard."
+        ],
+        "why": "Left motors: forward/backward.",
+        "n": 25
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "ESP32 P4 -> L298N IN3",
+        "kind": "wire",
+        "a": "esp32:P4",
+        "b": "l298n:IN3",
+        "jumper": "female-female",
+        "colour": "purple",
+        "covers": [
+          11
+        ],
+        "say": [
+          "Female end on ESP32 pin P4, other female end on the L298N pin IN3. No breadboard."
+        ],
+        "why": "Right motors: forward/backward.",
+        "n": 26
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "ESP32 P13 -> L298N IN4",
+        "kind": "wire",
+        "a": "esp32:P13",
+        "b": "l298n:IN4",
+        "jumper": "female-female",
+        "colour": "purple",
+        "covers": [
+          12
+        ],
+        "say": [
+          "Female end on ESP32 pin P13, other female end on the L298N pin IN4. No breadboard."
+        ],
+        "why": "Right motors: forward/backward.",
+        "n": 27
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "ESP32 P19 -> breadboard f24",
+        "kind": "wire",
+        "a": "esp32:P19",
+        "b": "bb:f24",
+        "jumper": "female-male",
+        "colour": "green",
+        "covers": [
+          13
+        ],
+        "say": [
+          "Female end on ESP32 pin P19. Male end into breadboard hole f24."
+        ],
+        "why": "Right motors' speed signal.",
+        "n": 28
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "Breadboard g24 -> L298N ENB",
+        "kind": "wire",
+        "a": "bb:g24",
+        "b": "l298n:ENB",
+        "jumper": "female-male",
+        "colour": "green",
+        "covers": [
+          13
+        ],
+        "say": [
+          "Male end into breadboard hole g24. Female end on the REAL ENB pin (the one you marked, NOT the 5 V one)."
+        ],
+        "why": "Right motors' speed signal reaches the driver.",
+        "shared": "Row 24 (f-j) carries P19, ENB and the 10k resistor.",
+        "n": 29
+      },
+      {
+        "stage": "6. Motor control (6 signals)",
+        "title": "10k resistor: j24 -> right blue line",
+        "kind": "resistor",
+        "a": "bb:j24",
+        "b": "rail:R-@24",
+        "covers": [
+          48,
+          49
+        ],
+        "say": [
+          "10k resistor (brown-black-orange). One leg in j24, the other in the RIGHT BLUE (-) line next to row 24."
+        ],
+        "why": "Keeps the right motors OFF while the ESP32 is starting up.",
+        "resistor": {
+          "value": "10k",
+          "bands": [
+            "brown",
+            "black",
+            "orange"
+          ]
+        },
+        "n": 30
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "FRONT sensor VCC -> left red line",
+        "kind": "wire",
+        "a": "sonar_front:VCC",
+        "b": "rail:L+@2",
+        "jumper": "female-male",
+        "colour": "red",
+        "covers": [
+          22
+        ],
+        "say": [
+          "Female end on the FRONT sensor pin VCC. Male end into the LEFT RED (+) line next to row 2."
+        ],
+        "why": "5 V power for the sensor.",
+        "n": 31
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "FRONT sensor GND -> left blue line",
+        "kind": "wire",
+        "a": "sonar_front:GND",
+        "b": "rail:L-@3",
+        "jumper": "female-male",
+        "colour": "black",
+        "covers": [
+          23
+        ],
+        "say": [
+          "Female end on the FRONT sensor pin GND. Male end into the LEFT BLUE (-) line next to row 3."
+        ],
+        "why": "Ground for the sensor.",
+        "n": 32
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "FRONT sensor TRIG -> ESP32 P32",
+        "kind": "wire",
+        "a": "sonar_front:TRIG",
+        "b": "esp32:P32",
+        "jumper": "female-female",
+        "colour": "white",
+        "covers": [
+          24
+        ],
+        "say": [
+          "Female end on the FRONT sensor pin TRIG, other female end on ESP32 pin P32. No breadboard."
+        ],
+        "why": "The ESP32 tells the sensor 'send a ping'. 3.3 V is enough for TRIG.",
+        "n": 33
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "FRONT sensor ECHO -> breadboard e2",
+        "kind": "wire",
+        "a": "sonar_front:ECHO",
+        "b": "bb:e2",
+        "jumper": "female-male",
+        "colour": "yellow",
+        "covers": [
+          25
+        ],
+        "say": [
+          "Female end on the FRONT sensor pin ECHO. Male end into breadboard hole e2."
+        ],
+        "why": "ECHO is a 5 V signal: it must go through the resistors first, never straight to the ESP32.",
+        "n": 34
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "1k resistor: d2 -> d4",
+        "kind": "resistor",
+        "a": "bb:d2",
+        "b": "bb:d4",
+        "covers": [
+          26
+        ],
+        "say": [
+          "1k resistor (brown-black-red). One leg in d2, the other leg in d4."
+        ],
+        "why": "Top half of the 5 V -> 3.3 V divider.",
+        "shared": "Row 2 (a-e) joins the ECHO wire and this resistor.",
+        "resistor": {
+          "value": "1k",
+          "bands": [
+            "brown",
+            "black",
+            "red"
+          ]
+        },
+        "n": 35
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "2k resistor: a4 -> left blue line",
+        "kind": "resistor",
+        "a": "bb:a4",
+        "b": "rail:L-@4",
+        "covers": [
+          28
+        ],
+        "say": [
+          "2k resistor (red-black-red). One leg in a4, the other leg in the LEFT BLUE (-) line next to row 4.",
+          "No 2k resistor? A 2.2k (red-red-red) also works (3.4 V, still safe)."
+        ],
+        "why": "Bottom half of the divider: 5 V x 2k / (1k + 2k) = 3.3 V, safe for the ESP32.",
+        "resistor": {
+          "value": "2k",
+          "bands": [
+            "red",
+            "black",
+            "red"
+          ]
+        },
+        "n": 36
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "Breadboard e4 -> ESP32 P34",
+        "kind": "wire",
+        "a": "bb:e4",
+        "b": "esp32:P34",
+        "jumper": "female-male",
+        "colour": "yellow",
+        "covers": [
+          27
+        ],
+        "say": [
+          "Male end into breadboard hole e4. Female end on ESP32 pin P34."
+        ],
+        "why": "The safe 3.3 V echo reaches the ESP32.",
+        "shared": "Row 4 (a-e) holds 3 things: the 1k leg, the 2k leg and this wire.",
+        "n": 37
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "LEFT sensor VCC -> left red line",
+        "kind": "wire",
+        "a": "sonar_left:VCC",
+        "b": "rail:L+@8",
+        "jumper": "female-male",
+        "colour": "red",
+        "covers": [
+          29
+        ],
+        "say": [
+          "Female end on the LEFT sensor pin VCC. Male end into the LEFT RED (+) line next to row 8."
+        ],
+        "why": "5 V power for the sensor.",
+        "n": 38
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "LEFT sensor GND -> left blue line",
+        "kind": "wire",
+        "a": "sonar_left:GND",
+        "b": "rail:L-@9",
+        "jumper": "female-male",
+        "colour": "black",
+        "covers": [
+          30
+        ],
+        "say": [
+          "Female end on the LEFT sensor pin GND. Male end into the LEFT BLUE (-) line next to row 9."
+        ],
+        "why": "Ground for the sensor.",
+        "n": 39
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "LEFT sensor TRIG -> ESP32 P33",
+        "kind": "wire",
+        "a": "sonar_left:TRIG",
+        "b": "esp32:P33",
+        "jumper": "female-female",
+        "colour": "white",
+        "covers": [
+          31
+        ],
+        "say": [
+          "Female end on the LEFT sensor pin TRIG, other female end on ESP32 pin P33. No breadboard."
+        ],
+        "why": "The ESP32 tells the sensor 'send a ping'. 3.3 V is enough for TRIG.",
+        "n": 40
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "LEFT sensor ECHO -> breadboard e8",
+        "kind": "wire",
+        "a": "sonar_left:ECHO",
+        "b": "bb:e8",
+        "jumper": "female-male",
+        "colour": "yellow",
+        "covers": [
+          32
+        ],
+        "say": [
+          "Female end on the LEFT sensor pin ECHO. Male end into breadboard hole e8."
+        ],
+        "why": "ECHO is a 5 V signal: it must go through the resistors first, never straight to the ESP32.",
+        "n": 41
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "1k resistor: d8 -> d10",
+        "kind": "resistor",
+        "a": "bb:d8",
+        "b": "bb:d10",
+        "covers": [
+          33
+        ],
+        "say": [
+          "1k resistor (brown-black-red). One leg in d8, the other leg in d10."
+        ],
+        "why": "Top half of the 5 V -> 3.3 V divider.",
+        "shared": "Row 8 (a-e) joins the ECHO wire and this resistor.",
+        "resistor": {
+          "value": "1k",
+          "bands": [
+            "brown",
+            "black",
+            "red"
+          ]
+        },
+        "n": 42
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "2k resistor: a10 -> left blue line",
+        "kind": "resistor",
+        "a": "bb:a10",
+        "b": "rail:L-@10",
+        "covers": [
+          35
+        ],
+        "say": [
+          "2k resistor (red-black-red). One leg in a10, the other leg in the LEFT BLUE (-) line next to row 10.",
+          "No 2k resistor? A 2.2k (red-red-red) also works (3.4 V, still safe)."
+        ],
+        "why": "Bottom half of the divider: 5 V x 2k / (1k + 2k) = 3.3 V, safe for the ESP32.",
+        "resistor": {
+          "value": "2k",
+          "bands": [
+            "red",
+            "black",
+            "red"
+          ]
+        },
+        "n": 43
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "Breadboard e10 -> ESP32 P35",
+        "kind": "wire",
+        "a": "bb:e10",
+        "b": "esp32:P35",
+        "jumper": "female-male",
+        "colour": "yellow",
+        "covers": [
+          34
+        ],
+        "say": [
+          "Male end into breadboard hole e10. Female end on ESP32 pin P35."
+        ],
+        "why": "The safe 3.3 V echo reaches the ESP32.",
+        "shared": "Row 10 (a-e) holds 3 things: the 1k leg, the 2k leg and this wire.",
+        "n": 44
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "RIGHT sensor VCC -> left red line",
+        "kind": "wire",
+        "a": "sonar_right:VCC",
+        "b": "rail:L+@14",
+        "jumper": "female-male",
+        "colour": "red",
+        "covers": [
+          36
+        ],
+        "say": [
+          "Female end on the RIGHT sensor pin VCC. Male end into the LEFT RED (+) line next to row 14."
+        ],
+        "why": "5 V power for the sensor.",
+        "n": 45
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "RIGHT sensor GND -> left blue line",
+        "kind": "wire",
+        "a": "sonar_right:GND",
+        "b": "rail:L-@15",
+        "jumper": "female-male",
+        "colour": "black",
+        "covers": [
+          37
+        ],
+        "say": [
+          "Female end on the RIGHT sensor pin GND. Male end into the LEFT BLUE (-) line next to row 15."
+        ],
+        "why": "Ground for the sensor.",
+        "n": 46
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "RIGHT sensor TRIG -> ESP32 P14",
+        "kind": "wire",
+        "a": "sonar_right:TRIG",
+        "b": "esp32:P14",
+        "jumper": "female-female",
+        "colour": "white",
+        "covers": [
+          38
+        ],
+        "say": [
+          "Female end on the RIGHT sensor pin TRIG, other female end on ESP32 pin P14. No breadboard."
+        ],
+        "why": "The ESP32 tells the sensor 'send a ping'. 3.3 V is enough for TRIG.",
+        "n": 47
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "RIGHT sensor ECHO -> breadboard e14",
+        "kind": "wire",
+        "a": "sonar_right:ECHO",
+        "b": "bb:e14",
+        "jumper": "female-male",
+        "colour": "yellow",
+        "covers": [
+          39
+        ],
+        "say": [
+          "Female end on the RIGHT sensor pin ECHO. Male end into breadboard hole e14."
+        ],
+        "why": "ECHO is a 5 V signal: it must go through the resistors first, never straight to the ESP32.",
+        "n": 48
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "1k resistor: d14 -> d16",
+        "kind": "resistor",
+        "a": "bb:d14",
+        "b": "bb:d16",
+        "covers": [
+          40
+        ],
+        "say": [
+          "1k resistor (brown-black-red). One leg in d14, the other leg in d16."
+        ],
+        "why": "Top half of the 5 V -> 3.3 V divider.",
+        "shared": "Row 14 (a-e) joins the ECHO wire and this resistor.",
+        "resistor": {
+          "value": "1k",
+          "bands": [
+            "brown",
+            "black",
+            "red"
+          ]
+        },
+        "n": 49
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "2k resistor: a16 -> left blue line",
+        "kind": "resistor",
+        "a": "bb:a16",
+        "b": "rail:L-@16",
+        "covers": [
+          42
+        ],
+        "say": [
+          "2k resistor (red-black-red). One leg in a16, the other leg in the LEFT BLUE (-) line next to row 16.",
+          "No 2k resistor? A 2.2k (red-red-red) also works (3.4 V, still safe)."
+        ],
+        "why": "Bottom half of the divider: 5 V x 2k / (1k + 2k) = 3.3 V, safe for the ESP32.",
+        "resistor": {
+          "value": "2k",
+          "bands": [
+            "red",
+            "black",
+            "red"
+          ]
+        },
+        "n": 50
+      },
+      {
+        "stage": "7. The 3 distance sensors (HC-SR04)",
+        "title": "Breadboard e16 -> ESP32 SVP",
+        "kind": "wire",
+        "a": "bb:e16",
+        "b": "esp32:SVP",
+        "jumper": "female-male",
+        "colour": "yellow",
+        "covers": [
+          41
+        ],
+        "say": [
+          "Male end into breadboard hole e16. Female end on ESP32 pin SVP."
+        ],
+        "why": "The safe 3.3 V echo reaches the ESP32.",
+        "shared": "Row 16 (a-e) holds 3 things: the 1k leg, the 2k leg and this wire.",
+        "n": 51
+      },
+      {
+        "stage": "8. The motion sensor (MPU-6050 / GY-521)",
+        "title": "IMU VCC -> right red line (3.3 V)",
+        "kind": "wire",
+        "a": "imu:VCC",
+        "b": "rail:R+@26",
+        "jumper": "female-male",
+        "colour": "orange",
+        "covers": [
+          18
+        ],
+        "say": [
+          "Female end on the IMU pin VCC. Male end into the RIGHT RED (+) line next to row 26 (this line is 3.3 V)."
+        ],
+        "why": "3.3 V works with every MPU-6050 board and keeps its data lines at a safe 3.3 V.",
+        "n": 52
+      },
+      {
+        "stage": "8. The motion sensor (MPU-6050 / GY-521)",
+        "title": "IMU GND -> right blue line",
+        "kind": "wire",
+        "a": "imu:GND",
+        "b": "rail:R-@27",
+        "jumper": "female-male",
+        "colour": "black",
+        "covers": [
+          19
+        ],
+        "say": [
+          "Female end on the IMU pin GND. Male end into the RIGHT BLUE (-) line next to row 27."
+        ],
+        "why": "Ground.",
+        "n": 53
+      },
+      {
+        "stage": "8. The motion sensor (MPU-6050 / GY-521)",
+        "title": "IMU SDA -> ESP32 P21",
+        "kind": "wire",
+        "a": "imu:SDA",
+        "b": "esp32:P21",
+        "jumper": "female-female",
+        "colour": "blue",
+        "covers": [
+          20
+        ],
+        "say": [
+          "Female end on the IMU pin SDA, other female end on ESP32 pin P21."
+        ],
+        "why": "Data line (I2C).",
+        "n": 54
+      },
+      {
+        "stage": "8. The motion sensor (MPU-6050 / GY-521)",
+        "title": "IMU SCL -> ESP32 P22",
+        "kind": "wire",
+        "a": "imu:SCL",
+        "b": "esp32:P22",
+        "jumper": "female-female",
+        "colour": "green",
+        "covers": [
+          21
+        ],
+        "say": [
+          "Female end on the IMU pin SCL, other female end on ESP32 pin P22.",
+          "Leave XDA, XCL, AD0 and INT empty. Mount the IMU flat, chip side up, firmly (tape or screws)."
+        ],
+        "why": "Clock line (I2C).",
+        "n": 55
+      },
+      {
+        "stage": "9. Battery level sensing",
+        "title": "L298N '12V' screw -> breadboard f3",
+        "kind": "wire",
+        "a": "l298n:12V",
+        "b": "bb:f3",
+        "jumper": "male-male",
+        "colour": "red",
+        "covers": [
+          1
+        ],
+        "say": [
+          "Male end into the L298N 12V screw (together with the switch wire), other male end into breadboard hole f3."
+        ],
+        "why": "Lets the ESP32 watch the battery (after the switch).",
+        "shared": "The L298N 12V screw now holds TWO wires: the wire from the switch and this jumper.",
+        "n": 56
+      },
+      {
+        "stage": "9. Battery level sensing",
+        "title": "100k resistor: g3 -> g6",
+        "kind": "resistor",
+        "a": "bb:g3",
+        "b": "bb:g6",
+        "covers": [
+          44
+        ],
+        "say": [
+          "100k resistor (brown-black-yellow). One leg in g3, the other in g6."
+        ],
+        "why": "Top of the battery divider.",
+        "resistor": {
+          "value": "100k",
+          "bands": [
+            "brown",
+            "black",
+            "yellow"
+          ]
+        },
+        "n": 57
+      },
+      {
+        "stage": "9. Battery level sensing",
+        "title": "33k resistor: j6 -> right blue line",
+        "kind": "resistor",
+        "a": "bb:j6",
+        "b": "rail:R-@6",
+        "covers": [
+          45
+        ],
+        "say": [
+          "33k resistor (orange-orange-orange). One leg in j6, the other in the RIGHT BLUE (-) line next to row 6."
+        ],
+        "why": "Bottom of the divider: 8.4 V becomes 2.1 V, safe for the ESP32.",
+        "resistor": {
+          "value": "33k",
+          "bands": [
+            "orange",
+            "orange",
+            "orange"
+          ]
+        },
+        "n": 58
+      },
+      {
+        "stage": "9. Battery level sensing",
+        "title": "Breadboard f6 -> ESP32 SVN",
+        "kind": "wire",
+        "a": "bb:f6",
+        "b": "esp32:SVN",
+        "jumper": "female-male",
+        "colour": "purple",
+        "covers": [
+          43
+        ],
+        "say": [
+          "Male end into hole f6. Female end on ESP32 pin SVN (left side, 4th pin from the top)."
+        ],
+        "why": "The firmware warns at 7.2 V and stops the motors at 7.0 V so the cells are never damaged.",
+        "shared": "Row 6 (f-j) holds 3 things: the 100k leg, the 33k leg and this wire.",
+        "n": 59
+      },
+      {
+        "stage": "10. Final checks and first start",
+        "title": "Check for short circuits (switch OFF)",
+        "kind": "check",
+        "say": [
+          "Multimeter on the beep (continuity) setting. Touch LEFT RED line and LEFT BLUE line: NO beep allowed.",
+          "Touch RIGHT RED line and RIGHT BLUE line: NO beep. Touch the L298N 12V screw and GND screw: NO beep.",
+          "A beep means two things that must not touch are touching. Find it before switching on."
+        ],
+        "why": "A short circuit is the one mistake that can burn parts in a second.",
+        "n": 60,
+        "vis": {
+          "type": "beep"
+        }
+      },
+      {
+        "stage": "10. Final checks and first start",
+        "title": "Count the wires",
+        "kind": "check",
+        "say": [
+          "Every step in this guide is one wire or one resistor. Tick them off in the full list below: all must be ticked."
+        ],
+        "why": "A forgotten wire is the most common reason a car does not work.",
+        "n": 61,
+        "vis": {
+          "type": "all"
+        }
+      },
+      {
+        "stage": "10. Final checks and first start",
+        "title": "First start with the wheels in the air",
+        "kind": "check",
+        "say": [
+          "Put the car on a box so the wheels do not touch anything. Switch ON. The ESP32 LED lights up; the wheels must NOT move by themselves.",
+          "Drive forward from the app for 1 second. If one wheel turns backwards, switch OFF and swap only that motor's red and black wires.",
+          "To upload new code over USB, switch the battery OFF first."
+        ],
+        "why": "Checks the direction of every motor safely.",
+        "n": 62,
+        "vis": {
+          "type": "spin"
+        }
+      }
+    ]
+  }
+}

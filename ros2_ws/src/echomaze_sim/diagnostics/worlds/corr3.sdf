@@ -1,0 +1,61 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <world name="echomaze_world">
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <!-- World Systems Plugins -->
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+
+    <!-- Sunlight -->
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <!-- Ground Plane -->
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>100 100</size></plane>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>100 100</size></plane>
+          </geometry>
+          <material>
+            <ambient>0.8 0.8 0.8 1</ambient>
+            <diffuse>0.8 0.8 0.8 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Maze Walls Model Container -->
+    <model name="maze">
+      <static>true</static>
+      <link name="maze_walls_link"><collision name="g0_c"><pose>-0.1825 1.60875 0.075 0 0 0</pose><geometry><box><size>0.015 3.5825 0.15</size></box></geometry></collision><visual name="g0_v"><pose>-0.1825 1.60875 0.075 0 0 0</pose><geometry><box><size>0.015 3.5825 0.15</size></box></geometry></visual><collision name="g1_c"><pose>0.1825 1.60875 0.075 0 0 0</pose><geometry><box><size>0.015 3.5825 0.15</size></box></geometry></collision><visual name="g1_v"><pose>0.1825 1.60875 0.075 0 0 0</pose><geometry><box><size>0.015 3.5825 0.15</size></box></geometry></visual><collision name="g2_c"><pose>0 -0.1825 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></collision><visual name="g2_v"><pose>0 -0.1825 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></visual><collision name="g3_c"><pose>1.8175 0.1825 0.075 0 0 0</pose><geometry><box><size>0.015 0.73 0.15</size></box></geometry></collision><visual name="g3_v"><pose>1.8175 0.1825 0.075 0 0 0</pose><geometry><box><size>0.015 0.73 0.15</size></box></geometry></visual><collision name="g4_c"><pose>2.1825 0.1825 0.075 0 0 0</pose><geometry><box><size>0.015 0.73 0.15</size></box></geometry></collision><visual name="g4_v"><pose>2.1825 0.1825 0.075 0 0 0</pose><geometry><box><size>0.015 0.73 0.15</size></box></geometry></visual><collision name="g5_c"><pose>2.0 -0.1825 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></collision><visual name="g5_v"><pose>2.0 -0.1825 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></visual><collision name="g6_c"><pose>2.0 0.5475 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></collision><visual name="g6_v"><pose>2.0 0.5475 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></visual><collision name="g7_c"><pose>3.8175 0.5474999999999999 0.075 0 0 0</pose><geometry><box><size>0.015 1.46 0.15</size></box></geometry></collision><visual name="g7_v"><pose>3.8175 0.5474999999999999 0.075 0 0 0</pose><geometry><box><size>0.015 1.46 0.15</size></box></geometry></visual><collision name="g8_c"><pose>4.1825 0.5474999999999999 0.075 0 0 0</pose><geometry><box><size>0.015 1.46 0.15</size></box></geometry></collision><visual name="g8_v"><pose>4.1825 0.5474999999999999 0.075 0 0 0</pose><geometry><box><size>0.015 1.46 0.15</size></box></geometry></visual><collision name="g9_c"><pose>4.0 -0.1825 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></collision><visual name="g9_v"><pose>4.0 -0.1825 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></visual><collision name="g10_c"><pose>4.0 1.2774999999999999 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></collision><visual name="g10_v"><pose>4.0 1.2774999999999999 0.075 0 0 0</pose><geometry><box><size>0.365 0.015 0.15</size></box></geometry></visual></link>
+    </model>
+
+    <!-- Spawn the robot at the configured start cell, facing north. -->
+    <include>
+      <uri>model://echomaze_robot</uri>
+      <name>echomaze_robot</name>
+      <pose>0 0 0.05 0 0 1.57079632679</pose>
+    </include>
+  </world>
+</sdf>

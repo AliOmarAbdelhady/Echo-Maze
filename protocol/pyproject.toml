@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "echomaze-proto"
+version = "2.0.0"
+description = "Universal Wire Protocol v2 for EchoMaze Autonomous Robot"
+readme = "PROTOCOL.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

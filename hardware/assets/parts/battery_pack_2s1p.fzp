@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module moduleId="echomaze.battery_pack_2s1p" fritzingVersion="0.9.3b">
+<title>EchoMaze 2S1P 18650 Pack (owner two-cell series holder illustration)</title><label>2S1P 18650 Pack</label>
+<views><iconView><layers image="icon/battery_pack_2s1p.svg"/></iconView><breadboardView><layers image="breadboard/battery_pack_2s1p_breadboard.svg"/></breadboardView></views>
+<connectors><connector id="connector0" name="B+" type="male"><views><breadboardView><p layer="breadboard" svgId="connector2pin"/></breadboardView></views></connector><connector id="connector1" name="B-" type="male"><views><breadboardView><p layer="breadboard" svgId="connector3pin"/></breadboardView></views></connector></connectors>
+</module>

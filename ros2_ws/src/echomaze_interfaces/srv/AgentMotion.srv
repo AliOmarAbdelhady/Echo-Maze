@@ -1,0 +1,15 @@
+# Agent cell-accurate motion the assistant design 2.1). A guard-keeping wrapper around the SAME /execute_primitive
+# firmware action the Navigator uses (there is no other motor path) that keeps the brain's belief pose truthful.
+# Every refusal is fail-closed: nothing moves and `message` says why, in owner-readable English (the ui_bridge
+# gateway localizes it).
+# primitive_type: 1=FWD_CELL 2=TURN_L90 3=TURN_R90 4=TURN_180 5=HALT 7=BACK_CELL
+#   7 = one cell backwards as a brain-side composite (TURN_180, FWD_CELL 1, TURN_180): the firmware has no reverse
+#   primitive and the car has no rear sonar, so it is accepted only for exactly 1 cell, with a certain pose and a
+#   known-OPEN edge behind.
+#   5 = STOP primitive; preempts a running primitive at once and never waits for another agent motion.
+uint8 primitive_type
+uint8 param            # cells for FWD_CELL (1-3) and BACK_CELL (exactly 1); 0 for every other primitive
+---
+bool success           # false for a refusal AND for a move that ran but could not be verified (message says which)
+string message         # refusal reason, or the outcome of the move
+int32 ticks_traveled

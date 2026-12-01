@@ -1,0 +1,24 @@
+version: '3.8'
+
+services:
+  echomaze_gazebo:
+    build:
+      context: ../../..
+      dockerfile: ros2_ws/src/echomaze_sim/Dockerfile
+    image: echomaze/sim:jazzy-harmonic
+    container_name: echomaze_gazebo_sim
+    network_mode: host
+    ipc: host
+    environment:
+      - DISPLAY=${DISPLAY}
+      - ROS_DOMAIN_ID=0
+      - QT_QPA_PLATFORM=offscreen
+      - GZ_SIM_RESOURCE_PATH=/workspace:/workspace/ros2_ws/src/echomaze_sim/models
+      # Set software rendering fallback if DRI is unavailable
+      # - LIBGL_ALWAYS_SOFTWARE=1
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - ../../..:/workspace:rw
+    working_dir: /workspace
+    command: /bin/bash /workspace/scripts/sim_up.sh

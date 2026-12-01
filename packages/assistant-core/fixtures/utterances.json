@@ -1,0 +1,1244 @@
+{
+  "description": "Shared utterance->intent fixture consumed by BOTH the TypeScript parser tests (packages/assistant-core) and the Python parser tests (ros2_ws/src/echomaze_ui_bridge). One source of truth: drift is impossible. Coordinates: spoken 1-based, intents 0-based. ctx: 4x4 maze.",
+  "ctx": {
+    "rows": 4,
+    "cols": 4
+  },
+  "utterances": [
+    {
+      "text": "stop",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "halt",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "freeze",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "stopping now",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "please stop the car immediately",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "abort mission",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "قف",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "وقف",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "توقف",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "استوب",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "اقف هنا بسرعة",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "استنى دقيقة",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "text": "e-stop",
+      "intent": {
+        "kind": "estop"
+      }
+    },
+    {
+      "text": "estop",
+      "intent": {
+        "kind": "estop"
+      }
+    },
+    {
+      "text": "emergency",
+      "intent": {
+        "kind": "estop"
+      }
+    },
+    {
+      "text": "emergency stop",
+      "intent": {
+        "kind": "estop"
+      }
+    },
+    {
+      "text": "emergency freeze now",
+      "intent": {
+        "kind": "estop"
+      }
+    },
+    {
+      "text": "طوارئ",
+      "intent": {
+        "kind": "estop"
+      }
+    },
+    {
+      "text": "إيقاف طارئ",
+      "intent": {
+        "kind": "estop"
+      }
+    },
+    {
+      "text": "forward",
+      "intent": {
+        "kind": "forward",
+        "cells": 1
+      }
+    },
+    {
+      "text": "go forward",
+      "intent": {
+        "kind": "forward",
+        "cells": 1
+      }
+    },
+    {
+      "text": "go forward 2",
+      "intent": {
+        "kind": "forward",
+        "cells": 2
+      }
+    },
+    {
+      "text": "move forward three cells",
+      "intent": {
+        "kind": "forward",
+        "cells": 3
+      }
+    },
+    {
+      "text": "forward two cells",
+      "intent": {
+        "kind": "forward",
+        "cells": 2
+      }
+    },
+    {
+      "text": "drive straight 2",
+      "intent": {
+        "kind": "forward",
+        "cells": 2
+      }
+    },
+    {
+      "text": "please go forward 2",
+      "intent": {
+        "kind": "forward",
+        "cells": 2
+      }
+    },
+    {
+      "text": "روح قدام",
+      "intent": {
+        "kind": "forward",
+        "cells": 1
+      }
+    },
+    {
+      "text": "روح قدام خليتين",
+      "intent": {
+        "kind": "forward",
+        "cells": 2
+      }
+    },
+    {
+      "text": "تقدم ٣ خلايا",
+      "intent": {
+        "kind": "forward",
+        "cells": 3
+      }
+    },
+    {
+      "text": "امش مربعين",
+      "intent": {
+        "kind": "forward",
+        "cells": 2
+      }
+    },
+    {
+      "text": "تقدم خلية واحدة",
+      "intent": {
+        "kind": "forward",
+        "cells": 1
+      }
+    },
+    {
+      "text": "go back",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "back up",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "reverse",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "move backward one cell",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "ارجع",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "تراجع",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "للخلف",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "turn left",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": -90
+      }
+    },
+    {
+      "text": "turn right",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 90
+      }
+    },
+    {
+      "text": "turn to the left",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": -90
+      }
+    },
+    {
+      "text": "turn around",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 180
+      }
+    },
+    {
+      "text": "turn 90",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 90
+      }
+    },
+    {
+      "text": "turn 180",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 180
+      }
+    },
+    {
+      "text": "rotate 90 degrees",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 90
+      }
+    },
+    {
+      "text": "لف يمين",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 90
+      }
+    },
+    {
+      "text": "لف شمال",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": -90
+      }
+    },
+    {
+      "text": "لف ١٨٠",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 180
+      }
+    },
+    {
+      "text": "دور حول",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 180
+      }
+    },
+    {
+      "text": "لف يمين ٩٠",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 90
+      }
+    },
+    {
+      "text": "go to row 2 column 3",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "row 3 column 1",
+      "intent": {
+        "kind": "goto",
+        "row": 2,
+        "col": 0
+      }
+    },
+    {
+      "text": "go to 2 3",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "cell 2,3",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "go to row اثنان column ثلاثة",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "go to row ٢ column ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "اذهب إلى الصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "صف ٢ عمود ٢",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 1
+      }
+    },
+    {
+      "text": "روح الصف اثنين والعمود ثلاثة",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "scan",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "scan the maze",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "explore",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "map the maze",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "امسح المتاهة",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "استكشف",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "امسح الخريطة",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "pause",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "pause the scan",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "hold on",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "استراحة",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "escape",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "get out",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "find the exit",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "اهرب",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "اهرب من المتاهة",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "ابحث عن مخرج",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "manual",
+      "intent": {
+        "kind": "manual"
+      }
+    },
+    {
+      "text": "switch to manual",
+      "intent": {
+        "kind": "manual"
+      }
+    },
+    {
+      "text": "يدوي",
+      "intent": {
+        "kind": "manual"
+      }
+    },
+    {
+      "text": "التحكم اليدوي",
+      "intent": {
+        "kind": "manual"
+      }
+    },
+    {
+      "text": "where am i",
+      "intent": {
+        "kind": "where"
+      }
+    },
+    {
+      "text": "where are you",
+      "intent": {
+        "kind": "where"
+      }
+    },
+    {
+      "text": "انت فين",
+      "intent": {
+        "kind": "where"
+      }
+    },
+    {
+      "text": "وينك",
+      "intent": {
+        "kind": "where"
+      }
+    },
+    {
+      "text": "أين أنا",
+      "intent": {
+        "kind": "where"
+      }
+    },
+    {
+      "text": "why",
+      "intent": {
+        "kind": "why"
+      }
+    },
+    {
+      "text": "why did you turn left",
+      "intent": {
+        "kind": "why"
+      }
+    },
+    {
+      "text": "ليش",
+      "intent": {
+        "kind": "why"
+      }
+    },
+    {
+      "text": "ليه لفيت يمين",
+      "intent": {
+        "kind": "why"
+      }
+    },
+    {
+      "text": "progress",
+      "intent": {
+        "kind": "progress"
+      }
+    },
+    {
+      "text": "how far",
+      "intent": {
+        "kind": "progress"
+      }
+    },
+    {
+      "text": "كم نسبة المسح",
+      "intent": {
+        "kind": "progress"
+      }
+    },
+    {
+      "text": "status",
+      "intent": {
+        "kind": "status"
+      }
+    },
+    {
+      "text": "what's the state",
+      "intent": {
+        "kind": "status"
+      }
+    },
+    {
+      "text": "الحالة الحالية",
+      "intent": {
+        "kind": "status"
+      }
+    },
+    {
+      "text": "battery",
+      "intent": {
+        "kind": "battery"
+      }
+    },
+    {
+      "text": "بطارية",
+      "intent": {
+        "kind": "battery"
+      }
+    },
+    {
+      "text": "what part of the maze am i in",
+      "intent": {
+        "kind": "parts"
+      }
+    },
+    {
+      "text": "اي جزء من المتاهة انا فيه",
+      "intent": {
+        "kind": "parts"
+      }
+    },
+    {
+      "text": "help",
+      "intent": {
+        "kind": "help"
+      }
+    },
+    {
+      "text": "مساعدة",
+      "intent": {
+        "kind": "help"
+      }
+    },
+    {
+      "text": "confirm",
+      "intent": {
+        "kind": "confirm"
+      }
+    },
+    {
+      "text": "تأكيد",
+      "intent": {
+        "kind": "confirm"
+      }
+    },
+    {
+      "text": "yes",
+      "intent": {
+        "kind": "confirm"
+      }
+    },
+    {
+      "text": "cancel",
+      "intent": {
+        "kind": "cancel"
+      }
+    },
+    {
+      "text": "الغي",
+      "intent": {
+        "kind": "cancel"
+      }
+    },
+    {
+      "text": "لا",
+      "intent": {
+        "kind": "cancel"
+      }
+    },
+    {
+      "text": "reverse 2",
+      "intent": {
+        "kind": "unknown"
+      }
+    },
+    {
+      "text": "turn 45 degrees",
+      "intent": {
+        "kind": "unknown"
+      }
+    },
+    {
+      "text": "go to row 9 column 2",
+      "intent": {
+        "kind": "unknown"
+      }
+    },
+    {
+      "text": "map the maze then go to the exit",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "scan"
+          },
+          {
+            "kind": "escape"
+          }
+        ]
+      }
+    },
+    {
+      "text": "map the maze and then escape",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "scan"
+          },
+          {
+            "kind": "escape"
+          }
+        ]
+      }
+    },
+    {
+      "text": "scan the maze after that go to row 2 column 3",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "scan"
+          },
+          {
+            "kind": "goto",
+            "row": 1,
+            "col": 2
+          }
+        ]
+      }
+    },
+    {
+      "text": "go to row 2 column 3 then escape",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "goto",
+            "row": 1,
+            "col": 2
+          },
+          {
+            "kind": "escape"
+          }
+        ]
+      }
+    },
+    {
+      "text": "turn 180 then go forward",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "turn",
+            "angle_deg": 180
+          },
+          {
+            "kind": "forward",
+            "cells": 1
+          }
+        ]
+      }
+    },
+    {
+      "text": "امسح المتاهة ثم اهرب",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "scan"
+          },
+          {
+            "kind": "escape"
+          }
+        ]
+      }
+    },
+    {
+      "text": "امسح المتاهة وبعدين روح للمخرج",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "scan"
+          },
+          {
+            "kind": "escape"
+          }
+        ]
+      }
+    },
+    {
+      "text": "امسح وبعدين اطلع من المتاهة",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "scan"
+          },
+          {
+            "kind": "escape"
+          }
+        ]
+      }
+    },
+    {
+      "text": "روح للصف ٢ العمود ٣ ثم اهرب",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "goto",
+            "row": 1,
+            "col": 2
+          },
+          {
+            "kind": "escape"
+          }
+        ]
+      }
+    },
+    {
+      "text": "امش خلية ثم لف يمين",
+      "intent": {
+        "kind": "compound",
+        "parts": [
+          {
+            "kind": "forward",
+            "cells": 1
+          },
+          {
+            "kind": "turn",
+            "angle_deg": 90
+          }
+        ]
+      }
+    },
+    {
+      "text": "بعد كذا اطلع من المتاهة",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "map the maze then dance",
+      "intent": {
+        "kind": "unknown"
+      }
+    },
+    {
+      "text": "إيقاف مؤقت",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "ايقاف مؤقت",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "وقف مؤقت",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "وقفة",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "استراحة شوية",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "بريك",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "أوقف المسح",
+      "intent": {
+        "kind": "pause_scan"
+      }
+    },
+    {
+      "text": "روح للصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "رح الصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "رح للصف ٢ والعمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "امشي للصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "امش للصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "روح عالصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "روح لصف ٢ عمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "وديني للصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "ودني صف ٢ عمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "خدني للصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "خذني للصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "توجه إلى الصف ٢ العمود ٣",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "روح للصف ٣ العمود ١",
+      "intent": {
+        "kind": "goto",
+        "row": 2,
+        "col": 0
+      }
+    },
+    {
+      "text": "وديني لصف اثنين عمود ثلاثة",
+      "intent": {
+        "kind": "goto",
+        "row": 1,
+        "col": 2
+      }
+    },
+    {
+      "text": "اطلع من المتاهة",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "اطلع من المتاهه",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "اخرج من المتاهة",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "اخرج من المتاهه",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "طلعني من المتاهة",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "طلعني من المتاهه",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "اخرجني من المتاهة",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "روح برا",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "طلع برا",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "وديني برا",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "ودني برا",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "اهرب من المتاهه",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "النجاة",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "get us out",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "take me out",
+      "intent": {
+        "kind": "escape"
+      }
+    },
+    {
+      "text": "امشي قدام خلية",
+      "intent": {
+        "kind": "forward",
+        "cells": 1
+      }
+    },
+    {
+      "text": "امش قدام خليتين",
+      "intent": {
+        "kind": "forward",
+        "cells": 2
+      }
+    },
+    {
+      "text": "إمشي قدام خلية واحدة",
+      "intent": {
+        "kind": "forward",
+        "cells": 1
+      }
+    },
+    {
+      "text": "روح قدام ثلاث خلايا",
+      "intent": {
+        "kind": "forward",
+        "cells": 3
+      }
+    },
+    {
+      "text": "يلا روح قدام",
+      "intent": {
+        "kind": "forward",
+        "cells": 1
+      }
+    },
+    {
+      "text": "دور يمين",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": 90
+      }
+    },
+    {
+      "text": "دور شمال",
+      "intent": {
+        "kind": "turn",
+        "angle_deg": -90
+      }
+    },
+    {
+      "text": "روح ورا",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "ارجع للخلف",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "ارجع خطوة",
+      "intent": {
+        "kind": "back"
+      }
+    },
+    {
+      "text": "وين أنا",
+      "intent": {
+        "kind": "where"
+      }
+    },
+    {
+      "text": "فيني",
+      "intent": {
+        "kind": "where"
+      }
+    },
+    {
+      "text": "وين وصلنا",
+      "intent": {
+        "kind": "progress"
+      }
+    },
+    {
+      "text": "كم بقي من المسح",
+      "intent": {
+        "kind": "progress"
+      }
+    },
+    {
+      "text": "شلون الحالة",
+      "intent": {
+        "kind": "status"
+      }
+    },
+    {
+      "text": "إمسح المتاهة",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "امسح المتاهه",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "ارسم لي الخريطة",
+      "intent": {
+        "kind": "scan"
+      }
+    },
+    {
+      "text": "خذ التحكم",
+      "intent": {
+        "kind": "manual"
+      }
+    },
+    {
+      "text": "سلمه لي",
+      "intent": {
+        "kind": "manual"
+      }
+    }
+  ]
+}

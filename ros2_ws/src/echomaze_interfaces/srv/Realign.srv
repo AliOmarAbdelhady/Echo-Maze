@@ -1,0 +1,10 @@
+# Place the robot in the brain's frame. Accepted ONLY while the robot is DISARMED.
+# Tells the brain where the robot physically stands (cell + facing) BEFORE the next DISARMED->ARM, which resets
+# the firmware's heading reference (ARM-relative k). Resets the belief pose, the heading frame and any fault.
+# start_row: +north, start_col: +east (cell indices); start_heading: 0=N 1=E 2=S 3=W (direction faced at ARM)
+int16 start_row
+int16 start_col
+int16 start_heading
+---
+bool success
+string message

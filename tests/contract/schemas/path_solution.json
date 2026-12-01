@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PathSolution",
+  "type": "object",
+  "required": ["status", "algorithm", "path_grid", "path_world", "path_length", "distance_meters", "goal", "frontiers_count"],
+  "properties": {
+    "status": { "type": "string" },
+    "algorithm": { "type": "string" },
+    "path_grid": { "type": "array" },
+    "path_world": { "type": "array" },
+    "path_length": { "type": "integer" },
+    "distance_meters": { "type": "number" },
+    "goal": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "frontiers_count": { "type": "integer" }
+  },
+  "additionalProperties": true
+}

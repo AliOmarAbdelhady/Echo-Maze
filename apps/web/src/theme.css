@@ -1,0 +1,285 @@
+/* EchoMaze Modern Cockpit Design Tokens & Responsive Theme */
+
+:root {
+  --color-bg-base: #090d16;
+  --color-bg-surface: #111827;
+  --color-bg-card: #151d2e;
+  --color-bg-card-hover: #1b263b;
+  --color-border: #1f293d;
+  --color-border-subtle: #2d3b55;
+  --color-border-active: #0ea5e9;
+
+  --color-text-main: #f8fafc;
+  --color-text-muted: #94a3b8;
+  --color-text-dim: #64748b;
+  /* Disabled-with-reason labels: WCAG AA (>= 4.5:1) on --color-border-subtle
+     and on --color-bg-card, where --color-text-muted falls just short. */
+  --color-text-disabled: #cbd5e1;
+
+  --color-primary: #0ea5e9;
+  --color-primary-hover: #0284c7;
+  --color-primary-subtle: rgba(14, 165, 233, 0.12);
+  --color-primary-border: rgba(14, 165, 233, 0.35);
+
+  --color-accent: #38bdf8;
+
+  --color-success: #10b981;
+  --color-success-bg: rgba(16, 185, 129, 0.12);
+  --color-success-border: #10b981;
+
+  --color-warning: #f59e0b;
+  --color-warning-bg: rgba(245, 158, 11, 0.12);
+  --color-warning-border: #f59e0b;
+
+  --color-danger: #ef4444;
+  --color-danger-bg: rgba(239, 68, 68, 0.15);
+  --color-danger-border: #dc2626;
+
+  --font-family-base: 'Inter', 'Cairo', 'Noto Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-family-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -2px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.6), 0 4px 6px -4px rgba(0, 0, 0, 0.6);
+  --shadow-glow-primary: 0 0 16px rgba(14, 165, 233, 0.35);
+  --shadow-glow-danger: 0 0 20px rgba(239, 68, 68, 0.4);
+
+  /* Sticky mobile E-STOP bar (8px padding x2 + 44px button + 1.5px border). */
+  --estop-bar-height: 64px;
+  /* Sticky header clearance for anchors / scrollIntoView / focus jumps. */
+  --sticky-header-clearance: 130px;
+  --sticky-header-clearance-narrow: 150px;
+}
+
+/* Base resets & Layout */
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--color-bg-base);
+  color: var(--color-text-main);
+  font-family: var(--font-family-base);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+/* Accessible touch targets */
+button,
+input,
+select {
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+/* Pulsing effect for active status / step */
+@keyframes pulseGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(14, 165, 233, 0);
+  }
+}
+
+@keyframes pulseGlowDanger {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.6);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(239, 68, 68, 0);
+  }
+}
+
+.pulse-primary {
+  animation: pulseGlow 2s infinite;
+}
+
+.pulse-danger {
+  animation: pulseGlowDanger 1.5s infinite;
+}
+
+/* Tooltip container */
+.has-tooltip {
+  position: relative;
+}
+
+.cockpit-map-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 16px;
+}
+
+@media (max-width: 760px) {
+  .cockpit-map-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Responsive layout adjustments */
+@media (max-width: 640px) {
+  .mobile-stack {
+    flex-direction: column !important;
+  }
+  .mobile-full {
+    width: 100% !important;
+  }
+  .mobile-hide {
+    display: none !important;
+  }
+  .mobile-show {
+    display: flex !important;
+  }
+}
+
+@media (min-width: 641px) {
+  .mobile-only {
+    display: none !important;
+  }
+}
+
+/* Bidirectional text isolation for technical badges and code */
+code, pre, .font-mono, [data-testid="assistant-source"] {
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+
+/* Header & Map Toolbar Buttons (Defect 5: Theme Token Styling) */
+.header-button,
+.map-toolbar-button {
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border-subtle);
+  color: var(--color-text-main);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  /* Rework 3 item 5: a button's own label never wraps onto 2-3 lines —
+     surrounding groups wrap BETWEEN buttons instead. */
+  white-space: nowrap;
+}
+
+/* Rework 2 item 6: E-STOP + ARM cluster. Desktop keeps them side by side at
+   the right edge of the header row (unchanged position); ≤430px gives the
+   group its own full-width row so both stay fully visible and prominent. */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.header-button:hover,
+.map-toolbar-button:hover {
+  background: var(--color-bg-card-hover);
+  border-color: var(--color-border-active);
+}
+
+.header-button:focus-visible,
+.map-toolbar-button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.header-button[aria-pressed="true"],
+.map-toolbar-button[aria-pressed="true"],
+.map-toolbar-button.active {
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+/* Sticky header clearance for in-page anchors and focus (Defect 3).
+   Narrow viewports wrap the header onto more rows, so it needs more room. */
+html {
+  scroll-padding-top: var(--sticky-header-clearance);
+}
+
+[id],
+[data-testid],
+section,
+.card,
+main > * {
+  scroll-margin-top: var(--sticky-header-clearance);
+}
+
+/* Narrow mobile viewport responsiveness (360px - 430px).
+   Rework 2 item 6: compact 3-row header — brand row / one horizontally
+   scrollable chip row / one full-width E-STOP + ARM row. The old free-wrap
+   layout was ~5 rows (~26% of a 740px screen) and left ARM MOTORS alone on
+   its own row at 414px. E-STOP never shrinks (flex-grow only, min 44px). */
+@media (max-width: 430px) {
+  .cockpit-header {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    justify-content: flex-start !important;
+    padding: 8px 10px !important;
+    gap: 6px !important;
+  }
+  .header-brand-group {
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .header-brand-group h1 {
+    font-size: 15px !important;
+    letter-spacing: 0.02em !important;
+  }
+  .header-telemetry-group {
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+    /* Rework 3 item 12: the clipped chip row becomes VISIBLY scrollable —
+       a wide fade on the overflow (inline-end) edge signals more chips.
+       LTR clips on the right, RTL on the left. 32px so the dissolve is
+       unmistakable against the dark header background. */
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  }
+  html[dir="rtl"] .header-telemetry-group {
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+  }
+  .header-telemetry-group::-webkit-scrollbar {
+    display: none;
+  }
+  /* Chips keep their size and scroll as units inside the chip row. */
+  .header-telemetry-group > * {
+    flex-shrink: 0;
+  }
+  /* Sonar F/L/R chips scroll as one unit inside the chip row. */
+  .header-telemetry-group > span {
+    flex-wrap: nowrap !important;
+  }
+  .header-actions {
+    gap: 8px;
+  }
+  .header-actions > button {
+    flex: 1 1 0;
+    justify-content: center;
+  }
+  html {
+    scroll-padding-top: var(--sticky-header-clearance-narrow);
+  }
+  [id],
+  [data-testid],
+  section,
+  .card,
+  main > * {
+    scroll-margin-top: var(--sticky-header-clearance-narrow);
+  }
+}

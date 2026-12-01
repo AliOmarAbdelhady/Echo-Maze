@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HeatmapData",
+  "type": "object",
+  "required": ["width", "height", "resolution", "origin", "max_potential", "data"],
+  "properties": {
+    "width": { "type": "integer", "minimum": 1 },
+    "height": { "type": "integer", "minimum": 1 },
+    "resolution": { "type": "number", "exclusiveMinimum": 0 },
+    "origin": {
+      "type": "object",
+      "required": ["x", "y", "theta"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "theta": { "type": "number" }
+      }
+    },
+    "max_potential": { "type": "number" },
+    "data": {
+      "type": "array",
+      "items": { "type": "number" }
+    }
+  },
+  "additionalProperties": true
+}

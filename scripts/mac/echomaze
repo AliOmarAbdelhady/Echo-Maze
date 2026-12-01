@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# EchoMaze on macOS (Apple Silicon): one launcher for the Docker VM, the dev container,
+# the simulation stack, the real-car stack, the web cockpit and the Gazebo GUI.
+#
+# The Linux side (Gazebo, ROS 2 Jazzy, ESP32 native_sim, bridge, brain, ui_bridge) runs in
+# ONE container "echomaze-dev" (image docker/Dockerfile) with the repo mounted at /workspace.
+# The web app and the Expo mobile app run natively on the Mac (pnpm).
+#
+# Usage: scripts/mac/echomaze <command> [args]
+#   setup                 start Colima, build image, create container, colcon build, build native_sim
+#   up [e2e args] [--gui] [--lan]
+#                         simulation stack + web cockpit; any scripts/e2e_up.sh maze flag works
+#                         (--size, --seed, --loops, --exit, --start-cell, --start-heading, ...)
+#   car --host IP|echomaze.local [--rows N --cols N --start-row R --start-col C --start-heading H] [--lan]
+#                         real-car stack (bridge+brain+ui_bridge in the container) + web cockpit
+#   down                  stop sim / car stack and the web cockpit (container stays, ready)
+#   gui                   start the browser desktop and open the Gazebo GUI viewer
+#   shell                 bash inside the container with ROS sourced
+#   build                 colcon build + native_sim build inside the container
+#   test                  run the firmware, ROS, protocol and JS test suites
+#   status                show VM / container / stack state
+#   flash [PORT]          build + flash the real ESP32 firmware over USB (battery UNPLUGGED)
+#   vm-stop               stop the Docker VM to free RAM/CPU (start again with any command)
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CONTAINER=echomaze-dev
+IMAGE=echomaze-dev:jazzy
+LOGS="$ROOT/logs"
+WEB_PID="$LOGS/mac-web.pid"
+COLIMA_ARGS=(--vm-type vz --mount-type virtiofs --cpu "${ECHOMAZE_VM_CPUS:-6}" --memory "${ECHOMAZE_VM_MEM_GB:-8}" --disk "${ECHOMAZE_VM_DISK_GB:-60}")
+GUI_URL="http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale"
+
+say() { printf '[echomaze] %s\n' "$*"; }
+die() { printf '[echomaze] ERROR: %s\n' "$*" >&2; exit 1; }
+lan_ip() { ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo 127.0.0.1; }
+
+ensure_vm() {
+  command -v colima >/dev/null || die "colima missing: brew install colima docker docker-compose docker-buildx"
+  if ! colima status >/dev/null 2>&1; then
+    say "Starting the Docker VM (Colima: ${COLIMA_ARGS[*]}) ..."
+    colima start "${COLIMA_ARGS[@]}"
+  fi
+  docker info >/dev/null 2>&1 || die "Docker is not answering (try: colima restart)"
+}
+
+ensure_image() {
+  if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    say "Building image $IMAGE (one time, ~5 min) ..."
+    docker build -t "$IMAGE" -t echomaze-sim:jazzy -f "$ROOT/docker/Dockerfile" "$ROOT/docker"
+  fi
+}
+
+ensure_container() {
+  ensure_vm
+  ensure_image
+  if ! docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+    say "Creating container $CONTAINER ..."
+    # 8080 = ui_bridge gateway (all interfaces, so phones on the Wi-Fi reach it)
+    # 6080 = noVNC Gazebo GUI viewer, 5000 = native_sim firmware TCP (both localhost only)
+    docker volume create echomaze-pio >/dev/null
+    docker run -d --name "$CONTAINER" --hostname "$CONTAINER" \
+      -p 8080:8080 -p 127.0.0.1:6080:6080 -p 127.0.0.1:5000:5000 \
+      --init --ulimit core=0 --shm-size=1g --cap-add=SYS_NICE \
+      -v "$ROOT:/workspace:rw" -v echomaze-pio:/root/.platformio \
+      "$IMAGE" >/dev/null
+  fi
+  [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" == true ]] || docker start "$CONTAINER" >/dev/null
+}
+
+in_c() { docker exec "$CONTAINER" bash -c "$*"; }
+
+ensure_built() {
+  if [[ ! -f "$ROOT/ros2_ws/install/setup.bash" ]]; then do_build; fi
+  if [[ ! -x "$ROOT/firmware_esp32/.pio/build/native_sim/program" ]]; then
+    in_c 'cd /workspace/firmware_esp32 && pio run -e native_sim'
+  fi
+}
+
+do_build() {
+  ensure_container
+  say "colcon build (product packages) ..."
+  in_c 'source /opt/ros/jazzy/setup.bash && cd /workspace/ros2_ws && colcon build --symlink-install --packages-select echomaze_interfaces echomaze_bridge echomaze_brain echomaze_ui_bridge echomaze_sim'
+  say "PlatformIO native_sim ..."
+  in_c 'cd /workspace/firmware_esp32 && pio run -e native_sim'
+}
+
+web_start() {
+  local host="$1"
+  web_stop
+  [[ -d "$ROOT/node_modules" ]] || (cd "$ROOT" && pnpm install --frozen-lockfile)
+  mkdir -p "$LOGS"
+  # No subshell, stdin from /dev/null, disowned: the dev server must not hold the caller's pipes.
+  nohup pnpm --dir "$ROOT/apps/web" dev --host "$host" --port 5173 --strictPort </dev/null >"$LOGS/mac-web.log" 2>&1 &
+  echo $! >"$WEB_PID"
+  disown $! 2>/dev/null || true
+  for _ in $(seq 1 30); do curl -fs -o /dev/null http://127.0.0.1:5173/ && return 0; sleep 1; done
+  die "web cockpit did not start; see logs/mac-web.log"
+}
+
+web_stop() {
+  if [[ -f "$WEB_PID" ]]; then
+    local pid; pid="$(cat "$WEB_PID")"
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    rm -f "$WEB_PID"
+  fi
+  # vite started by pnpm: stop any leftover dev server of THIS repo on :5173
+  local p; for p in $(lsof -t -nP -iTCP:5173 -sTCP:LISTEN 2>/dev/null || true); do
+    ps -o command= -p "$p" | grep -q "$ROOT" && kill -TERM "$p" 2>/dev/null || true
+  done
+}
+
+print_urls() {
+  local lan="$1"
+  echo "============================================================"
+  echo "  Web cockpit : http://127.0.0.1:5173/"
+  echo "  Gateway     : http://127.0.0.1:8080/api/status"
+  if [[ "$lan" == 1 ]]; then
+    local ip; ip="$(lan_ip)"
+    echo "  Phone/LAN   : http://$ip:5173/   (mobile app GATEWAY field: $ip)"
+  fi
+  [[ "${2:-0}" == 1 ]] && echo "  Gazebo GUI  : $GUI_URL"
+  echo "  Stop        : scripts/mac/echomaze down"
+  echo "============================================================"
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  setup)
+    ensure_container
+    do_build
+    (cd "$ROOT" && pnpm install --frozen-lockfile)
+    say "Setup complete. Next: scripts/mac/echomaze up --gui"
+    ;;
+  up)
+    GUI=0 LAN=0 ARGS=()
+    while (($#)); do
+      case "$1" in
+        --gui) GUI=1; shift ;;
+        --lan) LAN=1; shift ;;
+        --web) shift ;;   # the web cockpit always runs natively on the Mac
+        *) ARGS+=("$1"); shift ;;
+      esac
+    done
+    ensure_container; ensure_built
+    in_c 'cd /workspace && [[ -e logs/car/pids/owner ]] && scripts/car_down.sh >/dev/null; [[ -e logs/e2e-pids/owner ]] && scripts/e2e_down.sh >/dev/null; true'
+    EXTRA=()
+    if ((GUI)); then
+      in_c 'echomaze-gui start' >/dev/null
+      EXTRA=(--gui)
+    fi
+    say "Starting the simulation stack in the container ..."
+    docker exec -e DISPLAY=:99 -e ECHOMAZE_GZ_RTF="${ECHOMAZE_GZ_RTF:-}" -w /workspace "$CONTAINER" \
+      bash scripts/e2e_up.sh ${ARGS[@]+"${ARGS[@]}"} ${EXTRA[@]+"${EXTRA[@]}"}
+    if ((LAN)); then web_start 0.0.0.0; else web_start 127.0.0.1; fi
+    print_urls "$LAN" "$GUI"
+    if ((GUI)); then open "$GUI_URL" 2>/dev/null || true; fi
+    open "http://127.0.0.1:5173/" 2>/dev/null || true
+    ;;
+  car)
+    LAN=0 ARGS=() HOST=""
+    while (($#)); do
+      case "$1" in
+        --lan) LAN=1; shift ;;
+        --host) HOST="${2:?--host needs an IP or echomaze.local}"; shift 2 ;;
+        *) ARGS+=("$1"); shift ;;
+      esac
+    done
+    [[ -n "$HOST" ]] || die "car needs --host <car IP | echomaze.local>"
+    if [[ "$HOST" == *.local ]]; then
+      # The container cannot resolve mDNS; resolve on the Mac and pass the IP.
+      IP="$(dscacheutil -q host -a name "$HOST" 2>/dev/null | awk '/^ip_address:/ {print $2; exit}')"
+      [[ -n "$IP" ]] || die "cannot resolve $HOST via mDNS. Use the IP the car prints on its serial console."
+      say "$HOST -> $IP"
+      HOST="$IP"
+    fi
+    ensure_container; ensure_built
+    in_c 'cd /workspace && [[ -e logs/e2e-pids/owner ]] && scripts/e2e_down.sh >/dev/null; [[ -e logs/car/pids/owner ]] && scripts/car_down.sh >/dev/null; true'
+    docker exec -w /workspace "$CONTAINER" bash scripts/car_up.sh --host "$HOST" ${ARGS[@]+"${ARGS[@]}"}
+    if ((LAN)); then web_start 0.0.0.0; else web_start 127.0.0.1; fi
+    print_urls "$LAN" 0
+    open "http://127.0.0.1:5173/" 2>/dev/null || true
+    ;;
+  down)
+    web_stop
+    if docker container inspect "$CONTAINER" >/dev/null 2>&1 && [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" == true ]]; then
+      in_c 'cd /workspace && scripts/e2e_down.sh; [[ -d logs/car/pids ]] && scripts/car_down.sh; true'
+    fi
+    say "Stopped. (Container stays up and idle; 'scripts/mac/echomaze vm-stop' frees the VM RAM.)"
+    ;;
+  gui)
+    ensure_container
+    in_c 'echomaze-gui start'
+    open "$GUI_URL" 2>/dev/null || true
+    ;;
+  shell)
+    ensure_container
+    exec docker exec -it -w /workspace "$CONTAINER" bash -l -c 'source environments/setup_ros2.sh; exec bash -i'
+    ;;
+  build)
+    do_build
+    ;;
+  test)
+    ensure_container; ensure_built
+    say "Firmware unit tests (PlatformIO native) ..."
+    in_c 'cd /workspace/firmware_esp32 && pio test -e native 2>&1 | tail -3'
+    say "Protocol + ROS package suites (ROS_DOMAIN_ID=77, never the live stack's 42) ..."
+    in_c 'source /workspace/environments/setup_ros2.sh; export ROS_DOMAIN_ID=77; cd /workspace/protocol && python3 -m pytest -q -p no:cacheprovider 2>&1 | tail -1;
+          for p in echomaze_bridge echomaze_brain echomaze_ui_bridge echomaze_sim; do echo "--- $p"; (cd /workspace/ros2_ws/src/$p && python3 -m pytest -q -p no:cacheprovider test 2>&1 | tail -3); done'
+    say "JS packages + web + mobile ..."
+    (cd "$ROOT" && pnpm -r --filter "./packages/**" run build >/dev/null && node --test packages/assistant-core/dist/*.test.js 2>&1 | grep -E '^ℹ (pass|fail)' \
+      && for p in shared-types wow-core protocol-codec; do pnpm --filter "@rc-car/$p" test --run 2>&1 | grep -E '^ℹ (pass|fail)'; done \
+      && node --test apps/web/src/webScenarios.test.mjs 2>&1 | grep -E '^ℹ (pass|fail)' \
+      && pnpm --filter @rc-car/mobile test 2>&1 | grep -E '^Tests:')
+    ;;
+  status)
+    colima status 2>&1 | sed 's/^/[vm] /' || true
+    docker ps --filter "name=$CONTAINER" --format '[container] {{.Names}} {{.Status}} {{.Ports}}' 2>/dev/null || true
+    [[ -e "$ROOT/logs/e2e-pids/owner" ]] && say "simulation stack: UP" || say "simulation stack: down"
+    [[ -e "$ROOT/logs/car/pids/owner" ]] && say "car stack: UP" || say "car stack: down"
+    curl -fsS -m 2 http://127.0.0.1:8080/api/status >/dev/null 2>&1 && say "gateway :8080: answering" || say "gateway :8080: not answering"
+    curl -fsS -m 2 -o /dev/null http://127.0.0.1:5173/ 2>/dev/null && say "web :5173: answering" || say "web :5173: not answering"
+    ;;
+  flash)
+    PORT="${1:-}"
+    if [[ -z "$PORT" ]]; then
+      PORT="$(ls /dev/cu.usbserial-* /dev/cu.SLAB_USBtoUART* /dev/cu.wchusbserial* /dev/cu.usbmodem* 2>/dev/null | head -1 || true)"
+      [[ -n "$PORT" ]] || die "no ESP32 USB serial port found (/dev/cu.usbserial-*). Plug it in or pass the port."
+    fi
+    say "Flashing esp32dev firmware to $PORT  -- the BATTERY MUST BE UNPLUGGED (hardware/BRINGUP.md)"
+    cd "$ROOT/firmware_esp32" && uv run --with platformio pio run -e esp32dev -t upload --upload-port "$PORT"
+    ;;
+  vm-stop)
+    web_stop
+    colima stop
+    ;;
+  help|-h|--help)
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *) die "unknown command '$cmd' (see: scripts/mac/echomaze help)" ;;
+esac

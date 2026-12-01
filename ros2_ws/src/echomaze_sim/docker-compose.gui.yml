@@ -1,0 +1,16 @@
+# Opt-in GUI overlay: forwards the host X display (X11 or XWayland) so the
+# Gazebo GUI client window shows on the laptop screen. Use together with
+# docker-compose.yml, normally via `ECHOMAZE_SIM_GUI=1 scripts/sim_up.sh`.
+services:
+  echomaze_gazebo:
+    environment:
+      - ECHOMAZE_SIM_GUI=1
+      - DISPLAY=${DISPLAY:-:0}
+      - XAUTHORITY=/tmp/.host.xauth
+      - QT_QPA_PLATFORM=xcb
+      - QT_X11_NO_MITSHM=1
+      # Uncomment (or export LIBGL_ALWAYS_SOFTWARE=1) if the GPU path fails.
+      - LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ${ECHOMAZE_XAUTH:-/dev/null}:/tmp/.host.xauth:ro

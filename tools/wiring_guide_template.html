@@ -1,0 +1,942 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>EchoMaze Wiring v__VERSION__</title>
+<style>
+:root{--bg:#f3f5f8;--card:#ffffff;--ink:#1f2933;--mute:#6b7785;--line:#dde3ea;--acc:#1e6fd9;--ok:#1f9d55;--bad:#d93025;--hl:#ffb300}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+body{display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+header{display:flex;align-items:center;gap:10px;padding:6px 12px;background:var(--card);border-bottom:1px solid var(--line);flex:none}
+.logo{display:flex;align-items:center;gap:6px;font-weight:700;white-space:nowrap}
+.logo small{color:var(--mute);font-weight:500}
+nav.tabs{display:flex;gap:4px;margin-left:auto}
+nav.tabs button{display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font:600 13px system-ui;color:var(--ink);cursor:pointer}
+nav.tabs button svg{width:18px;height:18px}
+nav.tabs button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+main{flex:1;min-height:0;display:flex;position:relative}
+#stagewrap{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
+#stage{flex:1;min-height:0;position:relative;background:radial-gradient(#e6ebf1 1px,transparent 1px) 0 0/22px 22px,#fafbfc}
+#scene{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#scene.drag{cursor:grabbing}
+.zoom{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:6px;z-index:3}
+.zoom button,.iconbtn{width:40px;height:40px;border-radius:12px;border:1px solid var(--line);background:#fff;box-shadow:0 1px 3px #0001;font:700 20px system-ui;color:var(--ink);cursor:pointer;display:grid;place-items:center;padding:0}
+.zoom button svg,.iconbtn svg{width:22px;height:22px}
+.bar{flex:none;display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--card);border-top:1px solid var(--line)}
+.navbtn{width:56px;height:48px;border-radius:14px;border:0;background:var(--acc);color:#fff;cursor:pointer;display:grid;place-items:center;flex:none}
+.navbtn svg{width:28px;height:28px}
+.navbtn:disabled{background:#c9d3de;cursor:default}
+#dots{flex:1;min-width:0;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding:6px 2px;align-items:center}
+#dots::-webkit-scrollbar{display:none}
+#dots a{flex:none;width:14px;height:14px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #c7cfd8;cursor:pointer;display:block}
+#dots a.done{opacity:.45}
+#dots a.on{width:22px;height:22px;box-shadow:0 0 0 3px var(--ink)}
+#count{font:800 18px system-ui;min-width:64px;text-align:center;font-variant-numeric:tabular-nums}
+#count small{font-weight:600;color:var(--mute);font-size:13px}
+#info{position:absolute;left:10px;right:10px;bottom:10px;max-height:55%;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 28px #0002;padding:12px 14px;z-index:4;display:none}
+#info.on{display:block}
+#info .steptitle{font-weight:800;font-size:16px;margin:0 0 6px}
+#info ul{margin:0 0 6px;padding-left:18px}
+#info .why{color:var(--mute)}
+#info .shared{background:#fff4d6;border-radius:8px;padding:6px 8px;margin-top:6px}
+.iconbtn.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.lens{position:absolute;bottom:26px;width:136px;height:136px;border-radius:50%;overflow:visible;border:4px solid #1f2933;background:#fafbfc;box-shadow:0 6px 18px #0003;z-index:2;display:none;pointer-events:none}
+.lens svg{width:100%;height:100%;display:block;border-radius:50%;overflow:hidden}
+.lens .pchip{position:absolute;left:50%;bottom:-22px;transform:translateX(-50%)}
+#lensA{left:12px}#lensB{left:176px}
+#lensArrow{position:absolute;bottom:62px;left:150px;width:26px;z-index:3;display:none}
+.lenses-on .lens,.lenses-on #lensArrow{display:block}
+/* explore */
+#picker{position:absolute;left:0;right:0;top:0;display:none;gap:6px;overflow-x:auto;padding:8px 10px;z-index:3;scrollbar-width:none;background:#ffffffee;border-bottom:1px solid var(--line)}
+body.v-explore .zoom{top:96px}
+#picker::-webkit-scrollbar{display:none}
+#picker button{flex:none;display:flex;flex-direction:column;align-items:center;gap:2px;width:64px;padding:4px 2px;border-radius:12px;border:2px solid var(--line);background:#fff;cursor:pointer;font:600 10px system-ui;color:var(--mute)}
+#picker button svg{width:54px;height:40px}
+#picker button.on{border-color:var(--acc);box-shadow:0 0 0 2px #1e6fd955;color:var(--ink)}
+#xpanel{display:none;width:300px;flex:none;background:#fff;border-left:1px solid var(--line);overflow:auto;padding:10px}
+#xpanel .hd{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+#xpanel .hd svg{width:64px;height:48px}
+#xpanel .hd b{font-size:16px}
+.xrow{display:flex;align-items:center;gap:6px;padding:6px;border-radius:10px;cursor:pointer;border:1px solid transparent}
+.xrow:hover,.xrow.on{background:#eef4ff;border-color:#cfe0ff}
+.xrow.hop{margin-left:22px}
+.xrow .ln{flex:1;height:6px;border-radius:3px;min-width:18px}
+.pchip{font:700 12px ui-monospace,Menlo,Consolas,monospace;padding:3px 7px;border-radius:7px;border:2px solid #c7cfd8;background:#fff;white-space:nowrap}
+.xrow svg.ic{width:34px;height:26px;flex:none}
+body.v-explore #picker{display:flex}
+body.v-explore #xpanel{display:block}
+body.v-explore #buildbar,body.v-parts #stagewrap,body.v-parts #xpanel{display:none}
+body.v-explore #stage{padding-top:0}
+#parts{display:none;flex:1;overflow:auto;padding:14px}
+body.v-parts #parts{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.pcard{background:#fff;border:1px solid var(--line);border-radius:16px;padding:10px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.pcard svg{width:100%;height:110px}
+.pcard .q{font:800 22px system-ui}
+.pcard .q small{font-size:13px;color:var(--mute);font-weight:600}
+.pcard .nm{font-size:12px;color:var(--mute);text-align:center}
+details.more{margin-top:16px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px 14px}
+details.more summary{cursor:pointer;font-weight:700}
+table.pins{border-collapse:collapse;width:100%;margin-top:8px;font-size:13px}
+table.pins td,table.pins th{border-bottom:1px solid var(--line);padding:5px 6px;text-align:left}
+details.more li{margin:3px 0}
+@media (max-width:760px){
+  .logo small{display:none}
+  nav.tabs button span{display:none}
+  nav.tabs button{padding:6px 10px}
+  main{flex-direction:column}
+  #xpanel{width:auto;height:34%;border-left:0;border-top:1px solid var(--line)}
+  .navbtn{width:48px}
+}
+/* svg */
+.w-o{fill:none;stroke-width:9;stroke-linecap:round;stroke-linejoin:round}
+.w-c{fill:none;stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
+.w-h{fill:none;stroke:#fff;stroke-opacity:.38;stroke-width:1.6;stroke-linecap:round}
+.cur .dr{stroke-dasharray:1000;animation:draw 2.8s cubic-bezier(.45,.05,.4,1) infinite}
+.cur .endhead{animation:pop 2.8s infinite}
+.cur .rdrop{animation:drop 2.8s ease-out infinite}
+@keyframes draw{0%{stroke-dashoffset:1000}58%,100%{stroke-dashoffset:0}}
+@keyframes pop{0%,52%{opacity:0}60%,100%{opacity:1}}
+@keyframes drop{0%{transform:translateY(-46px);opacity:0}35%{opacity:1}55%,100%{transform:none;opacity:1}}
+.ring{fill:none;stroke-width:3.5;transform-box:fill-box;transform-origin:center;animation:ring 1.4s ease-out infinite}
+@keyframes ring{0%{transform:scale(.35);opacity:1}100%{transform:scale(1.7);opacity:0}}
+.flow{fill:none;stroke:#fff;stroke-width:2.6;stroke-dasharray:10 14;stroke-linecap:round;animation:flow 1s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-24}}
+.pulse{animation:pulse 1.2s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+@keyframes pulse{50%{transform:scale(1.18)}}
+.part{transition:opacity .3s}
+.dim .part{opacity:.22}
+.dim .part.keep{opacity:1}
+.part.sel{filter:drop-shadow(0 0 10px #1e6fd9aa)}
+body.v-explore .part{cursor:pointer}
+.cap{transition:opacity .2s}
+.caps-off .cap{display:none}
+.lift{animation:lift 2.4s ease-in infinite}
+@keyframes lift{0%,35%{transform:none;opacity:1}70%{transform:translateY(-60px);opacity:.9}85%,100%{transform:translateY(-80px);opacity:0}}
+.rocker-on{display:none}
+.sw-on .rocker-on{display:inline}.sw-on .rocker-off{display:none}
+.l298-led,.esp-led{fill:#5b2b2b}
+.sw-on .l298-led{fill:#ff2d2d;filter:drop-shadow(0 0 6px #ff2d2d)}
+.sw-on .esp-led.pw{fill:#ff2d2d;filter:drop-shadow(0 0 6px #ff2d2d)}
+.ena-x{display:none}.ena-marked .ena-x{display:inline}
+.tread{animation:none}
+.spin .tread{animation:tread .35s linear infinite}
+@keyframes tread{to{stroke-dashoffset:-16}}
+.chip text{font:700 14px ui-monospace,Menlo,Consolas,monospace;dominant-baseline:central;text-anchor:middle}
+.lbl{font:600 11px system-ui;fill:#fff;dominant-baseline:central}
+@media (prefers-reduced-motion:reduce){.cur .dr,.cur .endhead,.cur .rdrop,.ring,.flow,.lift,.spin .tread,.pulse{animation:none!important}}
+</style>
+</head>
+<body class="v-build">
+<header>
+  <div class="logo"><svg width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="6" width="20" height="14" rx="3" fill="#1e6fd9"/><circle cx="8" cy="21" r="3" fill="#222"/><circle cx="18" cy="21" r="3" fill="#222"/><circle cx="9" cy="11" r="2" fill="#fff"/><circle cx="17" cy="11" r="2" fill="#fff"/></svg>EchoMaze <small>wiring v__VERSION__</small></div>
+  <nav class="tabs">
+    <button data-view="build" class="on" title="Build step by step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 18 18 4"/><circle cx="19" cy="5" r="2.5"/><circle cx="4" cy="19" r="2.5"/></svg><span>Build</span></button>
+    <button data-view="explore" title="Explore one part"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6" stroke-linecap="round"/></svg><span>Explore</span></button>
+    <button data-view="parts" title="Parts you need"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Parts</span></button>
+  </nav>
+</header>
+<main>
+  <div id="stagewrap">
+    <div id="stage">
+      <svg id="scene" xmlns="http://www.w3.org/2000/svg" viewBox="0 -440 1760 1560" preserveAspectRatio="xMidYMid meet">
+        <defs id="defs"></defs>
+        <g id="world"><g id="core"><g id="g-under"></g><g id="g-parts"></g><g id="g-strips"></g><g id="g-wires"></g><g id="g-fx"></g></g><g id="g-chips"></g></g>
+      </svg>
+      <div id="picker"></div>
+      <div class="lens" id="lensA"><svg viewBox="0 0 150 150"><use href="#core"/></svg><span class="pchip"></span></div>
+      <div class="lens" id="lensB"><svg viewBox="0 0 150 150"><use href="#core"/></svg><span class="pchip"></span></div>
+      <div id="lensArrow"><svg viewBox="0 0 40 20"><path d="M2 10h30m-8-7 8 7-8 7" fill="none" stroke="#1f2933" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="zoom">
+        <button id="zin" title="Zoom in">+</button>
+        <button id="zout" title="Zoom out">&minus;</button>
+        <button id="zfit" title="Back to this step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      </div>
+      <div id="info"><p class="steptitle"></p><ul class="say"></ul><div class="why"></div><div class="shared"></div></div>
+    </div>
+    <div class="bar" id="buildbar">
+      <button class="navbtn" id="prev" title="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5 8 12l7 7"/></svg></button>
+      <div id="count"></div>
+      <div id="dots"></div>
+      <button class="iconbtn" id="infobtn" title="Words (optional)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6M12 7.2v.1"/></svg></button>
+      <button class="navbtn" id="next" title="Next"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg></button>
+    </div>
+  </div>
+  <aside id="xpanel"></aside>
+  <section id="parts"></section>
+</main>
+<script>
+"use strict";
+const D = __DATA__;
+const STEPS = D.steps, HL = D.header.left, HR = D.header.right;
+const JW = ["female-male", "female-female", "male-male"];
+const COL = {red:"#e53935", black:"#2b2b2b", orange:"#fb8c00", green:"#2fa84f", blue:"#1e6fd9", purple:"#8e44ad", white:"#ffffff", yellow:"#f6c40c"};
+const BAND = {black:"#111", brown:"#7b4a1e", red:"#d32f2f", orange:"#f57c00", yellow:"#fbc02d", green:"#2e7d32", blue:"#1565c0", violet:"#7b1fa2", grey:"#888", white:"#fafafa", gold:"#c9a13b"};
+const f = n => Math.round(n * 10) / 10;
+const wc = c => COL[c] || "#888";
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const $ = s => document.querySelector(s);
+const store = {get(k){try{return localStorage.getItem(k)}catch(e){return null}}, set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+const REDUCE = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---------- scene geometry (one fixed bench layout, 1760 x 1120) ---------- */
+const rowY = r => 130 + (r - 1) * 26;
+const COLX = {a:408, b:434, c:460, d:486, e:512, f:580, g:606, h:632, i:658, j:684};
+const RAILX = {"L+":340, "L-":366, "R+":726, "R-":752};
+const RAILC = {"L+":"#e53935", "L-":"#1e6fd9", "R+":"#e53935", "R-":"#1e6fd9"};
+const RAILT = {"L+":"5V", "L-":"GND", "R+":"3.3V", "R-":"GND"};
+// Motors seen from above, at their real corners of the car (front = top). Firmware: left side = IN1/IN2 -> OUT1/OUT2,
+// right side = IN3/IN4 -> OUT3/OUT4; the right motors are mounted mirrored, so their red lead goes to OUT4.
+const MOTX = {motor_left_front:{x:1130, y:-330, L:1}, motor_left_rear:{x:1130, y:-90, L:1},
+  motor_right_front:{x:1546, y:-330, L:0}, motor_right_rear:{x:1546, y:-90, L:0}};
+const MCODE = {motor_left_front:"FL", motor_left_rear:"RL", motor_right_front:"FR", motor_right_rear:"RR"};
+const MNAME = {motor_left_front:"FRONT LEFT", motor_left_rear:"REAR LEFT", motor_right_front:"FRONT RIGHT", motor_right_rear:"REAR RIGHT"};
+const MCOL = {motor_left_front:"#00897b", motor_left_rear:"#5e35b1", motor_right_front:"#ef6c00", motor_right_rear:"#c2185b"};
+const FULL = [0, -440, 1760, 1120];
+const SONY = {sonar_front:40, sonar_left:370, sonar_right:700};
+const SONP = ["VCC", "TRIG", "ECHO", "GND"];
+const IMUP = ["VCC", "GND", "SCL", "SDA", "XDA", "XCL", "AD0", "INT"];
+const L298 = {OUT1:[1265,152,0,-1,"screw"], OUT2:[1300,152,0,-1,"screw"], OUT3:[1495,152,0,-1,"screw"], OUT4:[1530,152,0,-1,"screw"],
+  "12V":[1265,468,0,1,"screw"], GND:[1305,468,0,1,"screw"], "5V":[1345,468,0,1,"screw"],
+  ENA5:[1395,452,0,1,"pin"], ENA:[1415,452,0,1,"pin"], IN1:[1437,452,0,1,"pin"], IN2:[1457,452,0,1,"pin"],
+  IN3:[1477,452,0,1,"pin"], IN4:[1497,452,0,1,"pin"], ENB:[1519,452,0,1,"pin"], ENB5:[1539,452,0,1,"pin"]};
+const BOX = {esp32:[880,120,1110,880], l298n:[1230,150,1560,470], breadboard:[300,80,795,925], imu:[1120,560,1300,680],
+  battery:[1385,555,1725,865], "switch":[1430,896,1545,974], sonar_front:[20,40,142,252], sonar_left:[20,370,142,582], sonar_right:[20,700,142,912]};
+for (const m in MOTX){ const M = MOTX[m]; BOX[m] = M.L ? [M.x - 4, M.y - 50, M.x + 132, M.y + 70] : [M.x - 16, M.y - 50, M.x + 120, M.y + 70]; }
+const COMPS = ["esp32", "breadboard", "l298n", "motor_left_front", "motor_left_rear", "motor_right_front", "motor_right_rear",
+  "sonar_front", "sonar_left", "sonar_right", "imu", "battery", "switch"];
+const CNAME = {esp32:"ESP32-S", breadboard:"Breadboard", l298n:"L298N", motor_left_front:"Motor FL", motor_left_rear:"Motor RL",
+  motor_right_front:"Motor FR", motor_right_rear:"Motor RR", sonar_front:"Sonar front", sonar_left:"Sonar left",
+  sonar_right:"Sonar right", imu:"MPU-6050", battery:"Battery", "switch":"Switch"};
+
+function compOf(pl){ const c = pl.split(":")[0]; return (c === "bb" || c === "rail") ? "breadboard" : c; }
+function anchor(pl){
+  const i = pl.indexOf(":"), c = pl.slice(0, i), p = pl.slice(i + 1);
+  if (c === "bb") return {x:COLX[p[0]], y:rowY(+p.slice(1)), n:null, kind:"hole", comp:"breadboard", pin:p, row:+p.slice(1), half:p[0] <= "e" ? "L" : "R"};
+  if (c === "rail"){ const m = /^([LR][+-])@(\d+)$/.exec(p); return {x:RAILX[m[1]], y:rowY(+m[2]), n:null, kind:"hole", comp:"breadboard", pin:p, rail:m[1], row:+m[2]}; }
+  if (c === "esp32"){
+    let k = p === "GND" ? 13 : HL.indexOf(p);
+    if (k >= 0) return {x:900, y:230 + k * 30, n:[-1,0], kind:"pin", comp:c, pin:p};
+    k = HR.indexOf(p); if (k < 0) throw new Error("ESP32 pin " + p);
+    return {x:1090, y:230 + k * 30, n:[1,0], kind:"pin", comp:c, pin:p};
+  }
+  if (c === "l298n"){ const v = L298[p]; if (!v) throw new Error("L298N " + p); return {x:v[0], y:v[1], n:[v[2], v[3]], kind:v[4], comp:c, pin:p}; }
+  if (c in MOTX){ const M = MOTX[c], y = M.y + (p === "red" ? 17 : 37); return M.L ? {x:M.x + 126, y, n:[1,0], kind:"tab", comp:c, pin:p} : {x:M.x - 12, y, n:[-1,0], kind:"tab", comp:c, pin:p}; }
+  if (c in SONY) return {x:140, y:SONY[c] + 80 + 25 * SONP.indexOf(p), n:[1,0], kind:"pin", comp:c, pin:p};
+  if (c === "imu") return {x:1135 + 22 * IMUP.indexOf(p), y:676, n:[0,1], kind:"pin", comp:c, pin:p};
+  if (c === "battery") return {x:1395, y:p === "red" ? 690 : 800, n:[-1,0], kind:"junction", comp:c, pin:p};
+  if (c === "switch") return {x:1440, y:p === "pin 1" ? 918 : 952, n:[-1,0], kind:"tab", comp:c, pin:p};
+  throw new Error("unknown place " + pl);
+}
+function chipLabel(pl){
+  const A = anchor(pl);
+  if (A.rail) return {t:RAILT[A.rail] + (A.rail[0] === "L" ? " \u25c2" : " \u25b8") + A.row, bg:RAILC[A.rail], fg:"#fff"};
+  if (A.kind === "hole") return {t:A.pin, bg:"#fff", fg:"#1f2933"};
+  if (A.comp in MOTX) return {t:MCODE[A.comp], bg:MCOL[A.comp], fg:"#fff"};
+  if (A.comp === "battery" || A.comp === "switch") return null;
+  return {t:A.pin, bg:"#1f2933", fg:"#fff"};
+}
+
+/* ---------- items: every wire / resistor that exists on the finished car ---------- */
+const ITEMS = [];
+STEPS.forEach((s, i) => {
+  if (!(s.kind === "wire" || s.kind === "resistor") || !s.a || !s.b) return;
+  ITEMS.push({si:i, a:s.a, b:s.b, kind:s.kind, colour:s.colour || "black", plain:!JW.includes(s.jumper), res:s.resistor});
+  if (s.a.startsWith("motor_")){
+    const m = s.a.split(":")[0];
+    ITEMS.push({si:i, a:m + ":black", b:s.b === "l298n:OUT1" ? "l298n:OUT2" : "l298n:OUT3", kind:"wire", colour:"black", plain:true, implied:true});
+  }
+});
+const PLACE = {};
+ITEMS.forEach((it, k) => [it.a, it.b].forEach((pl, e) => (PLACE[pl] = PLACE[pl] || []).push([k, e])));
+function slot(k, e){ const L = PLACE[e ? ITEMS[k].b : ITEMS[k].a]; return [L.findIndex(q => q[0] === k && q[1] === e), L.length]; }
+function stripOf(pl){ const A = anchor(pl); if (A.kind !== "hole") return null; return A.rail ? "rail:" + A.rail : A.row + A.half; }
+
+/* ---------- drawing helpers ---------- */
+function rot(x, y, t){ const c = Math.cos(t), s = Math.sin(t); return [x * c - y * s, x * s + y * c]; }
+function headType(A, it){ if (it.plain) return "plain"; return A.kind === "pin" ? "female" : (A.kind === "hole" || A.kind === "screw") ? "male" : "plain"; }
+const HEADLEN = {female:24, male:21, plain:8};
+function endPoint(A, k, e){
+  const [i, n] = slot(k, e);
+  if (n < 2) return {x:A.x, y:A.y};
+  const nn = A.n || [0, 1], o = (i - (n - 1) / 2) * 15;
+  return {x:A.x - nn[1] * o, y:A.y + nn[0] * o};
+}
+function geom(k, rev){
+  const it = ITEMS[k];
+  let A = anchor(it.a), B = anchor(it.b), ea = 0, eb = 1;
+  if (rev){ [A, B] = [B, A]; [ea, eb] = [eb, ea]; }
+  const pa = endPoint(A, k, ea), pb = endPoint(B, k, eb);
+  const dx = pb.x - pa.x, dy = pb.y - pa.y, dist = Math.hypot(dx, dy) || 1, ux = dx / dist, uy = dy / dist;
+  const L = Math.max(46, Math.min(230, dist * .42));
+  const n1 = A.n || rot(ux, uy, .42), n2 = B.n || rot(-ux, -uy, -.42);
+  const L1 = (n1[0] * ux + n1[1] * uy) < 0 ? Math.max(34, L * .3) : L, L2 = (-n2[0] * ux - n2[1] * uy) < 0 ? Math.max(34, L * .3) : L;
+  const ta = headType(A, it), tb = headType(B, it), ha = HEADLEN[ta], hb = HEADLEN[tb];
+  const s1 = {x:pa.x + n1[0] * ha, y:pa.y + n1[1] * ha}, s2 = {x:pb.x + n2[0] * hb, y:pb.y + n2[1] * hb};
+  const d = `M${f(s1.x)} ${f(s1.y)}C${f(s1.x + n1[0] * L1)} ${f(s1.y + n1[1] * L1)} ${f(s2.x + n2[0] * L2)} ${f(s2.y + n2[1] * L2)} ${f(s2.x)} ${f(s2.y)}`;
+  return {A, B, pa, pb, n1, n2, ta, tb, d};
+}
+function head(p, n, type, col, cls){
+  const ang = Math.atan2(n[1], n[0]) * 180 / Math.PI - 90;
+  const t = `class="${cls || ""}" transform="translate(${f(p.x)} ${f(p.y)}) rotate(${f(ang)})"`;
+  if (type === "female") return `<g ${t}><rect x="-8.5" y="-6" width="17" height="30" rx="2.5" fill="#161616"/><rect x="-6" y="-3" width="12" height="3" fill="#555"/><rect x="-5.5" y="19" width="11" height="5" fill="${col}"/></g>`;
+  if (type === "male") return `<g ${t}><rect x="-1.7" y="-2" width="3.4" height="10" rx="1" fill="#c3c7cc"/><rect x="-6.5" y="7" width="13" height="15" rx="2" fill="#161616"/><rect x="-5" y="17" width="10" height="5" fill="${col}"/></g>`;
+  return `<g ${t}><rect x="-2.2" y="-1" width="4.4" height="10" rx="1.5" fill="#c97a3a"/></g>`;
+}
+function wireSVG(k, o){
+  const it = ITEMS[k];
+  if (it.kind === "resistor") return resSVG(k, o);
+  const g = geom(k, o.rev), col = wc(it.colour), out = it.colour === "white" ? "#6d737a" : "rgba(0,0,0,.42)";
+  const dr = o.cur ? ' class="dr" pathLength="1000"' : "";
+  return `<g class="wire${o.cur ? " cur" : ""}" data-k="${k}" style="opacity:${o.op == null ? 1 : o.op}">`
+    + `<path d="${g.d}" class="w-o" stroke="${out}"${dr.replace('class="dr"', 'class="w-o dr"')}/>`
+    + `<path d="${g.d}" class="w-c${o.cur ? " dr" : ""}" stroke="${col}"${o.cur ? ' pathLength="1000"' : ""}/>`
+    + `<path d="${g.d}" class="w-h${o.cur ? " dr" : ""}"${o.cur ? ' pathLength="1000"' : ""}/>`
+    + (o.flow ? `<path d="${g.d}" class="flow"${it.colour === "white" || it.colour === "yellow" ? ' style="stroke:#333"' : ""}/>` : "")
+    + head(g.pa, g.n1, g.ta, col) + head(g.pb, g.n2, g.tb, col, o.cur ? "endhead" : "") + `</g>`;
+}
+function resistorBody(len, bands, x0){
+  const bl = Math.min(38, len - 14), b0 = x0 + (len - bl) / 2;
+  let s = `<rect x="${f(b0)}" y="-6.5" width="${f(bl)}" height="13" rx="6.5" fill="#e8cf9f" stroke="#b08f58" stroke-width="1"/>`;
+  (bands || []).concat(["gold"]).forEach((b, i) => {
+    const x = b0 + bl * (i < 3 ? .2 + i * .17 : .8);
+    s += `<rect x="${f(x - 1.7)}" y="-6.5" width="3.4" height="13" fill="${BAND[b] || "#888"}"/>`;
+  });
+  return s;
+}
+function resSVG(k, o){
+  const it = ITEMS[k];
+  let A = anchor(it.a), B = anchor(it.b);
+  const dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy), ang = Math.atan2(dy, dx) * 180 / Math.PI;
+  return `<g class="res${o.cur ? " cur" : ""}" data-k="${k}" style="opacity:${o.op == null ? 1 : o.op}"><g class="rdrop"><g transform="translate(${A.x} ${A.y}) rotate(${f(ang)})">`
+    + `<line x1="0" y1="0" x2="${f(len)}" y2="0" stroke="#8e959c" stroke-width="2.6" stroke-linecap="round"/>`
+    + resistorBody(len, it.res && it.res.bands, 0)
+    + `<circle cx="0" cy="0" r="3" fill="#8e959c"/><circle cx="${f(len)}" cy="0" r="3" fill="#8e959c"/></g></g></g>`;
+}
+
+/* ---------- parts (drawn to look like the real modules) ---------- */
+function txt(x, y, t, o){ o = o || {}; return `<text x="${x}" y="${y}" class="lbl" style="font-size:${o.s || 11}px;fill:${o.c || "#fff"};text-anchor:${o.a || "middle"}"${o.r ? ` transform="rotate(${o.r} ${x} ${y})"` : ""}>${esc(t)}</text>`; }
+const FLASH = new Set(["SD2", "SD3", "CMD", "SD1", "SD0", "CLK"]);
+const USEDPINS = new Set(ITEMS.flatMap(it => [it.a, it.b]).filter(p => p.startsWith("esp32:")).map(p => p.slice(6)));
+function drawESP(){
+  let s = `<g class="part" data-comp="esp32"><rect x="880" y="120" width="230" height="760" rx="14" fill="#1c2430" stroke="#0e131a" stroke-width="2"/>`;
+  s += `<rect x="938" y="128" width="114" height="96" rx="5" fill="#1a1a1a"/><path d="M948 136h10v14h10v-14h10v14h10v-14h10v14h10v-14h14" fill="none" stroke="#c9a13b" stroke-width="3"/>`
+    + `<rect x="944" y="156" width="102" height="64" rx="4" fill="#cfd5dc" stroke="#9aa3ad"/>` + txt(995, 178, "ESP-WROOM-32", {s:9, c:"#55606b"}) + txt(995, 196, "ESP32-S", {s:11, c:"#55606b"});
+  s += `<rect x="972" y="520" width="46" height="46" rx="3" fill="#101010"/><rect x="980" y="640" width="30" height="22" rx="2" fill="#101010"/>`;
+  s += `<circle class="esp-led pw" cx="950" cy="858" r="5"/><circle class="esp-led" cx="1040" cy="858" r="5" style="fill:#2b3b66"/>`;
+  s += `<rect x="912" y="798" width="22" height="16" rx="3" fill="#9aa3ad"/><rect x="1056" y="798" width="22" height="16" rx="3" fill="#9aa3ad"/>`
+    + txt(923, 826, "EN", {s:9, c:"#9fb0c2"}) + txt(1067, 826, "BOOT", {s:9, c:"#9fb0c2"});
+  s += `<rect x="972" y="846" width="46" height="30" rx="4" fill="#b9c0c8" stroke="#8a939c"/>`;
+  [[HL, 900, "start", 914], [HR, 1090, "end", 1076]].forEach(([L, x, an, tx]) => L.forEach((p, i) => {
+    const y = 230 + i * 30, used = USEDPINS.has(p) || (p === "GND" && x === 900 && i === 13);
+    s += `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" rx="2" fill="#0b0b0b"/><circle cx="${x}" cy="${y}" r="3.6" fill="${used ? "#e0b44c" : "#8d8a80"}"/>`;
+    s += txt(tx, y, p, {s:12.5, a:an, c:FLASH.has(p) ? "#6f7b87" : used ? "#ffffff" : "#b8c4d0"});
+  }));
+  return s + "</g>";
+}
+function drawL298(){
+  let s = `<g class="part" data-comp="l298n"><rect x="1230" y="150" width="330" height="320" rx="10" fill="#c62828" stroke="#8e1b1b" stroke-width="2"/>`;
+  s += `<rect x="1338" y="186" width="114" height="186" rx="4" fill="#1d1d1d"/>`;
+  for (let i = 0; i < 9; i++) s += `<rect x="${1344 + i * 12}" y="192" width="6" height="174" rx="2" fill="#3a3a3a"/>`;
+  const block = (x0, w, y0, xs, labels, ly) => {
+    let b = `<rect x="${x0}" y="${y0}" width="${w}" height="44" rx="4" fill="#1565c0" stroke="#0d3f7a"/>`;
+    xs.forEach((x, i) => { b += `<rect x="${x - 14}" y="${y0 + 4}" width="28" height="36" rx="3" fill="#1976d2"/><circle cx="${x}" cy="${y0 + 22}" r="9" fill="#d0d5da" stroke="#8b939b"/><path d="M${x - 6} ${y0 + 22}h12" stroke="#6b737b" stroke-width="2.4"/>` + txt(x, ly, labels[i], {s:12}); });
+    return b;
+  };
+  s += block(1248, 70, 152, [1265, 1300], ["OUT1", "OUT2"], 214) + block(1478, 70, 152, [1495, 1530], ["OUT3", "OUT4"], 214);
+  s += block(1245, 120, 424, [1265, 1305, 1345], ["12V", "GND", "5V"], 412);
+  // who goes into each motor screw (2 wires in every one)
+  ["OUT1", "OUT2", "OUT3", "OUT4"].forEach(o => {
+    const x = L298[o][0];
+    ITEMS.filter(it => it.b === "l298n:" + o && it.a.startsWith("motor_")).forEach((it, i) => {
+      const m = it.a.split(":")[0], y = 236 + i * 26, wcol = it.a.endsWith(":red") ? "#e53935" : "#2b2b2b";
+      s += `<rect x="${x - 17}" y="${y - 10}" width="34" height="20" rx="6" fill="${MCOL[m]}" stroke="#fff" stroke-width="1.5"/>`
+        + `<circle cx="${x - 9}" cy="${y}" r="4.5" fill="${wcol}" stroke="#fff" stroke-width="1"/>` + txt(x + 5, y, MCODE[m], {s:10});
+    });
+  });
+  s += `<g><rect x="1283" y="378" width="34" height="14" rx="2" fill="#111"/>` + txt(1300, 364, "5V-EN", {s:10}) + `</g>`;
+  s += `<circle class="l298-led" cx="1505" cy="398" r="6"/>`;
+  s += `<rect x="1385" y="442" width="164" height="22" rx="2" fill="#111"/>`;
+  ["ENA5", "ENA", "IN1", "IN2", "IN3", "IN4", "ENB", "ENB5"].forEach(p => {
+    const x = L298[p][0]; s += `<rect x="${x - 3.5}" y="448" width="7" height="8" fill="#e0b44c"/>`;
+  });
+  [["ENA", 1405], ["IN1", 1437], ["IN2", 1457], ["IN3", 1477], ["IN4", 1497], ["ENB", 1529]].forEach(([t, x]) => { s += txt(x, 432, t, {s:10.5, a:"start", r:-90}); });
+  s += `<g class="cap"><rect x="1386" y="440" width="38" height="24" rx="3" fill="#0d0d0d" stroke="#444"/><rect x="1510" y="440" width="38" height="24" rx="3" fill="#0d0d0d" stroke="#444"/></g>`;
+  s += `<g class="ena-x"><path d="M1389 470l12 12m0-12-12 12M1533 470l12 12m0-12-12 12" stroke="#d93025" stroke-width="3.5" stroke-linecap="round"/></g>`;
+  return s + "</g>";
+}
+function drawMotor(id){
+  const M = MOTX[id], x = M.x, y = M.y, bx = M.L ? x + 24 : x, wx = M.L ? x : x + 92, tx = M.L ? x + 114 : x - 10;
+  let s = `<g class="part" data-comp="${id}"><rect x="${bx}" y="${y}" width="90" height="50" rx="7" fill="#f6c21c" stroke="${MCOL[id]}" stroke-width="4"/>`
+    + `<rect x="${bx + (M.L ? 44 : 6)}" y="${y + 6}" width="40" height="38" rx="4" fill="#ffd54f"/><circle cx="${bx + (M.L ? 20 : 70)}" cy="${y + 25}" r="9" fill="#fff" stroke="#c39300"/>`
+    + `<rect x="${wx}" y="${y - 17}" width="22" height="84" rx="6" fill="#262626"/>`
+    + `<line class="tread" x1="${wx + 11}" y1="${y - 13}" x2="${wx + 11}" y2="${y + 63}" stroke="#4d4d4d" stroke-width="16" stroke-dasharray="4 4"/>`
+    + `<rect x="${tx}" y="${y + 12}" width="10" height="10" rx="2" fill="#c3c7cc"/><rect x="${tx}" y="${y + 32}" width="10" height="10" rx="2" fill="#c3c7cc"/>`
+    + `<circle cx="${M.L ? bx + 82 : bx + 8}" cy="${y + 17}" r="3.5" fill="#e53935"/><circle cx="${M.L ? bx + 82 : bx + 8}" cy="${y + 37}" r="3.5" fill="#2b2b2b"/>`;
+  const w = MNAME[id].length * 8 + 40, cx = bx + 45;
+  s += `<rect x="${cx - w / 2}" y="${y - 44}" width="${w}" height="22" rx="11" fill="${MCOL[id]}"/>`
+    + `<rect x="${cx - w / 2 + 4}" y="${y - 41}" width="26" height="16" rx="8" fill="#fff"/>` + txt(cx - w / 2 + 17, y - 33, MCODE[id], {s:10.5, c:MCOL[id]})
+    + txt(cx + 15, y - 33, MNAME[id], {s:11.5});
+  return s + "</g>";
+}
+function drawCar(){
+  let s = `<g class="car"><rect x="1112" y="-430" width="580" height="920" rx="36" fill="#eef3f8" stroke="#b8c4d0" stroke-width="3" stroke-dasharray="12 8"/>`;
+  s += `<g transform="translate(1402 -420)"><rect x="-62" y="-2" width="124" height="34" rx="17" fill="#1f2933"/><path d="M-44 22l10 -14 10 14z" fill="#fff"/>` + txt(14, 15, "FRONT", {s:15}) + `</g>`;
+  s += txt(1240, -190, "LEFT", {s:30, c:"#c5d0db"}) + txt(1572, -190, "RIGHT", {s:30, c:"#c5d0db"});
+  s += `<path d="M1402 -370V120" stroke="#c5d0db" stroke-width="3" stroke-dasharray="6 10"/>`;
+  return s + "</g>";
+}
+function drawSonar(id){
+  const y0 = SONY[id];
+  let s = `<g class="part" data-comp="${id}"><rect x="20" y="${y0}" width="110" height="212" rx="8" fill="#1d6fb8" stroke="#0f4a80" stroke-width="2"/>`;
+  [y0 + 44, y0 + 168].forEach(cy => { s += `<circle cx="62" cy="${cy}" r="34" fill="#c9ced4" stroke="#8a939c" stroke-width="2"/><circle cx="62" cy="${cy}" r="25" fill="#3a3f45"/><circle cx="62" cy="${cy}" r="25" fill="none" stroke="#5b6168" stroke-width="1" stroke-dasharray="2 3"/>`; });
+  s += `<rect x="124" y="${y0 + 68}" width="16" height="100" rx="2" fill="#111"/>`;
+  SONP.forEach((p, i) => { const y = y0 + 80 + 25 * i; s += `<rect x="134" y="${y - 2}" width="10" height="4" fill="#e0b44c"/>` + txt(119, y, p, {s:11, a:"end"}); });
+  const cx = 34, cy = y0 + 96, dir = id.split("_")[1];
+  s += `<rect x="${cx}" y="${cy}" width="18" height="26" rx="3" fill="#fff"/>`;
+  const beam = {front:`M${cx + 9} ${cy - 2}l-7 -9h14z`, left:`M${cx - 2} ${cy + 13}l-9 -7v14z`, right:`M${cx + 20} ${cy + 13}l9 -7v14z`}[dir];
+  s += `<path d="${beam}" fill="#ffd54f"/>`;
+  return s + "</g>";
+}
+function drawIMU(){
+  let s = `<g class="part" data-comp="imu"><rect x="1120" y="560" width="180" height="104" rx="8" fill="#3a3f9e" stroke="#262a6e" stroke-width="2"/>`
+    + `<circle cx="1134" cy="574" r="6" fill="#fafbfc" stroke="#9aa"/><circle cx="1286" cy="574" r="6" fill="#fafbfc" stroke="#9aa"/>`
+    + `<rect x="1192" y="578" width="34" height="34" rx="3" fill="#111"/>` + txt(1209, 595, "MPU", {s:8, c:"#bbb"})
+    + `<path d="M1250 590h28M1264 576v28" stroke="#fff" stroke-width="2"/><path d="M1278 590l-6 -4v8zM1264 576l-4 6h8z" fill="#fff"/>`
+    + `<rect x="1124" y="662" width="174" height="14" rx="2" fill="#111"/>`;
+  IMUP.forEach((p, i) => { const x = 1135 + 22 * i; s += `<rect x="${x - 3}" y="666" width="6" height="8" fill="#e0b44c"/>` + txt(x, 650, p, {s:9.5}); });
+  return s + "</g>";
+}
+function holder(x, y, o){
+  o = o || {};
+  let s = `<rect x="${x}" y="${y}" width="280" height="80" rx="9" fill="#202020"${o.dash ? ' stroke="#888" stroke-dasharray="8 6" stroke-width="2"' : ""}/>`;
+  [x + 12, x + 146].forEach(cx => {
+    s += `<rect x="${cx}" y="${y + 12}" width="122" height="56" rx="10" fill="#2b8a9b"/><rect x="${cx + 122}" y="${y + 30}" width="6" height="20" rx="2" fill="#c3c7cc"/>`
+      + `<rect x="${cx + 8}" y="${y + 18}" width="40" height="44" rx="4" fill="#3aa5b8"/>` + txt(cx + 80, y + 40, "3.7V", {s:13});
+  });
+  return s;
+}
+function drawBattery(){
+  let s = `<g class="part" data-comp="battery">` + holder(1440, 560) + holder(1440, 670) + holder(1440, 780);
+  const lead = (y1, y2, c) => `<path d="M1440 ${y1}C1418 ${y1} 1418 ${y2} 1398 ${y2}" fill="none" stroke="${c}" stroke-width="5" stroke-linecap="round"/>`;
+  [560, 670, 780].forEach(y => { s += lead(y + 25, 690, "#e53935") + lead(y + 55, 800, "#2b2b2b"); });
+  s += `<rect x="1388" y="681" width="16" height="18" rx="3" fill="#bdbdbd"/><rect x="1388" y="791" width="16" height="18" rx="3" fill="#bdbdbd"/>`;
+  return s + "</g>";
+}
+function drawSwitch(){
+  return `<g class="part" data-comp="switch"><rect x="1450" y="900" width="90" height="70" rx="10" fill="#222"/>`
+    + `<g class="rocker-off"><rect x="1462" y="910" width="66" height="50" rx="6" fill="#d93025"/><rect x="1462" y="910" width="33" height="50" rx="6" fill="#b3261e"/>` + txt(1511, 935, "O", {s:16}) + `</g>`
+    + `<g class="rocker-on"><rect x="1462" y="910" width="66" height="50" rx="6" fill="#1f9d55"/><rect x="1495" y="910" width="33" height="50" rx="6" fill="#18804a"/>` + txt(1478, 935, "I", {s:18}) + `</g>`
+    + `<rect x="1434" y="913" width="16" height="10" rx="2" fill="#c3c7cc"/><rect x="1434" y="947" width="16" height="10" rx="2" fill="#c3c7cc"/></g>`;
+}
+function drawBB(){
+  let s = `<g class="part" data-comp="breadboard"><rect x="300" y="80" width="495" height="845" rx="12" fill="#fbfaf4" stroke="#d6d2c2" stroke-width="2"/><rect x="536" y="100" width="20" height="805" rx="4" fill="#ebe9df"/>`;
+  [[326, "#e53935"], [380, "#1e6fd9"], [712, "#e53935"], [766, "#1e6fd9"]].forEach(([x, c]) => { s += `<line x1="${x}" y1="118" x2="${x}" y2="896" stroke="${c}" stroke-width="3"/>`; });
+  let h = "";
+  for (let r = 1; r <= 30; r++){
+    const y = rowY(r);
+    for (const c in COLX) h += `<rect x="${COLX[c] - 4}" y="${y - 4}" width="8" height="8" rx="1.5"/>`;
+    for (const c in RAILX) h += `<rect x="${RAILX[c] - 4}" y="${y - 4}" width="8" height="8" rx="1.5"/>`;
+    s += txt(389, y, r, {s:10, c:"#8f8a78"}) + txt(704, y, r, {s:10, c:"#8f8a78"});
+  }
+  s += `<g fill="#46443d">${h}</g>`;
+  for (const c in COLX) s += txt(COLX[c], 108, c, {s:11, c:"#8f8a78"}) + txt(COLX[c], 902, c, {s:11, c:"#8f8a78"});
+  for (const r in RAILX){
+    const x = RAILX[r], up = r[1] === "+" ? 0 : 14, t = RAILT[r], w = t.length * 7 + 10;
+    [92 + up, 904 + up].forEach(y => { s += `<rect x="${x - w / 2}" y="${y - 7}" width="${w}" height="14" rx="7" fill="${RAILC[r]}"/>` + txt(x, y, t, {s:10}); });
+  }
+  return s + "</g>";
+}
+const PARTDRAW = {car:drawCar, esp32:drawESP, l298n:drawL298, breadboard:drawBB, imu:drawIMU, battery:drawBattery, "switch":drawSwitch};
+for (const m in MOTX) PARTDRAW[m] = () => drawMotor(m);
+for (const so in SONY) PARTDRAW[so] = () => drawSonar(so);
+
+/* ---------- meter, overlays ---------- */
+function probePos(pl){ if (pl.startsWith("l298n:")){ const A = anchor(pl); return {x:A.x, y:A.y - (A.kind === "screw" && A.n[1] > 0 ? 20 : 0)}; } const A = anchor(pl); return {x:A.x, y:A.y}; }
+function meter(x, y, states, mode){
+  // states: [{r:{x,y}, b:{x,y}, d:"8.0 V", ok:true}]
+  const dur = states.length * 1.7, n = states.length;
+  const kt = states.map((_, i) => f(i / n)).join(";");
+  const vals = sel => states.map(sel).join(";");
+  const anim = (attr, sel) => n > 1 ? `<animate attributeName="${attr}" values="${vals(sel)}" keyTimes="${kt}" dur="${dur}s" calcMode="discrete" repeatCount="indefinite"/>` : "";
+  const jr = {x:x + 100, y:y + 4}, jb = {x:x + 40, y:y + 4};
+  const lead = (j, p) => `M${j.x} ${j.y}C${j.x} ${j.y - 90} ${p.x} ${p.y + 150} ${p.x} ${p.y + 42}`;
+  let s = "", body = "";
+  s += `<path d="${lead(jb, states[0].b)}" fill="none" stroke="#222" stroke-width="4">${anim("d", q => lead(jb, q.b))}</path>`;
+  s += `<path d="${lead(jr, states[0].r)}" fill="none" stroke="#d32f2f" stroke-width="4">${anim("d", q => lead(jr, q.r))}</path>`;
+  const probe = (p, c, sel, sg) => `<g transform="translate(${p.x} ${p.y})">${n > 1 ? `<animateTransform attributeName="transform" type="translate" values="${vals(q => sel(q).x + " " + sel(q).y)}" keyTimes="${kt}" dur="${dur}s" calcMode="discrete" repeatCount="indefinite"/>` : ""}<rect x="-1.5" y="0" width="3" height="14" fill="#c3c7cc"/><path d="M-6 14h12l-2 30h-8z" fill="${c}"/><circle r="9" fill="none" stroke="${c}" stroke-width="2.5" class="ring"/><g transform="translate(${sg === "+" ? 17 : -17} 32)"><circle r="10" fill="${c}" stroke="#fff" stroke-width="2"/><path d="M-5 0h10${sg === "+" ? "M0 -5v10" : ""}" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></g></g>`;
+  s += probe(states[0].b, "#222", q => q.b, "-") + probe(states[0].r, "#d32f2f", q => q.r, "+");
+  body += `<rect x="${x}" y="${y}" width="140" height="205" rx="18" fill="#ffca28" stroke="#c49000" stroke-width="2"/><rect x="${x + 10}" y="${y + 10}" width="120" height="186" rx="12" fill="#2d2f33"/>`
+    + `<rect x="${x + 20}" y="${y + 20}" width="100" height="46" rx="5" fill="#cfe3c6"/>`
+    + `<circle cx="${x + 70}" cy="${y + 120}" r="30" fill="#17181a" stroke="#555" stroke-width="3"/>`;
+  const knob = mode === "beep" ? -40 : 40;
+  body += `<path d="M${x + 70} ${y + 120}l${f(26 * Math.sin(knob * Math.PI / 180))} ${f(-26 * Math.cos(knob * Math.PI / 180))}" stroke="#fff" stroke-width="5" stroke-linecap="round"/>`;
+  body += txt(x + 104, y + 92, "V\u2393", {s:12, c:mode === "beep" ? "#888" : "#ffeb3b"});
+  body += `<g transform="translate(${x + 24} ${y + 84})" opacity="${mode === "beep" ? 1 : .4}"><path d="M0 4h4l5-4v14l-5-4H0z" fill="${mode === "beep" ? "#ffeb3b" : "#888"}"/><path d="M12 2q4 5 0 10" fill="none" stroke="${mode === "beep" ? "#ffeb3b" : "#888"}" stroke-width="1.6"/></g>`;
+  body += `<circle cx="${jb.x}" cy="${jb.y + 12}" r="7" fill="#111" stroke="#666"/><circle cx="${jr.x}" cy="${jr.y + 12}" r="7" fill="#d32f2f" stroke="#666"/>`;
+  states.forEach((q, i) => {
+    const vis = n > 1 ? `<animate attributeName="opacity" values="${states.map((_, j) => j === i ? 1 : 0).join(";")}" keyTimes="${kt}" dur="${dur}s" calcMode="discrete" repeatCount="indefinite"/>` : "";
+    body += `<g opacity="${i === 0 ? 1 : 0}">${vis}<text x="${x + 70}" y="${y + 44}" style="font:800 26px ui-monospace,Menlo,monospace;text-anchor:middle;dominant-baseline:central;fill:#1d2b17">${esc(q.d)}</text>`
+      + okMark(x + 140, y + 2, q.ok, 20) + (mode === "beep" ? `<g transform="translate(${x + 152} ${y + 150})"><circle r="17" fill="#fff" stroke="#1f9d55" stroke-width="3"/><path d="M-9 -3h4l5-4v14l-5-4h-4z" fill="#333"/><path d="M4 -7l8 14" stroke="#d93025" stroke-width="3"/></g>` : "") + `</g>`;
+  });
+  return `<g class="meter">${body}${s}</g>`;
+}
+function okMark(x, y, ok, r){
+  r = r || 18;
+  return `<g transform="translate(${x} ${y})"><circle r="${r}" fill="${ok ? "#1f9d55" : "#d93025"}" stroke="#fff" stroke-width="3"/>`
+    + (ok ? `<path d="M${-r * .45} 0l${r * .3} ${r * .32} ${r * .55} ${-r * .62}" fill="none" stroke="#fff" stroke-width="${r * .22}" stroke-linecap="round" stroke-linejoin="round"/>`
+          : `<path d="M${-r * .38} ${-r * .38}l${r * .76} ${r * .76}m0 ${-r * .76}-${r * .76} ${r * .76}" stroke="#fff" stroke-width="${r * .22}" stroke-linecap="round"/>`) + `</g>`;
+}
+function cell(x, y, w, h, o){
+  o = o || {};
+  let s = `<rect x="${x + w * .32}" y="${y - 10}" width="${w * .36}" height="12" rx="3" fill="#c3c7cc"/><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="#2b8a9b" stroke="#1d6371" stroke-width="2"/>`;
+  s += `<rect x="${x + 12}" y="${y + 14}" width="${w - 24}" height="${h - 28}" rx="6" fill="#174b55"/>`;
+  if (o.charge){
+    const ih = h - 36;
+    s += `<rect x="${x + 16}" y="${y + 18 + ih}" width="${w - 32}" height="0" rx="4" fill="#5ee38b"><animate attributeName="height" values="0;${ih};${ih}" keyTimes="0;.6;1" dur="3s" repeatCount="indefinite"/><animate attributeName="y" values="${y + 18 + ih};${y + 18};${y + 18}" keyTimes="0;.6;1" dur="3s" repeatCount="indefinite"/></rect>`;
+  }
+  s += txt(x + w / 2, y + h / 2, "+", {s:28});
+  return s;
+}
+const VIG = {charge:[280, 1180, 1330, 1600], holders:[280, 1640, 1480, 2090]};
+function vigCharge(){
+  let s = "";
+  [0, 1, 2, 3, 4, 5].forEach(i => {
+    const x = 320 + i * 170, y = 1240;
+    s += cell(x, y, 110, 230, {charge:true});
+    s += `<g transform="translate(${x + 55} ${y + 285})"><rect x="-48" y="-20" width="96" height="40" rx="8" fill="#cfe3c6" stroke="#2d2f33" stroke-width="3"/><text style="font:800 22px ui-monospace,Menlo,monospace;text-anchor:middle;dominant-baseline:central;fill:#1d2b17">4.2V</text></g>`;
+    s += okMark(x + 110, y - 6, true, 18);
+  });
+  return s;
+}
+function vigHolders(){
+  let s = "";
+  const lead = (x1, y1, x2, y2, c) => `<path class="dr" pathLength="1000" d="M${x1} ${y1}C${x1 - 40} ${y1} ${x2 + 40} ${y2} ${x2} ${y2}" fill="none" stroke="${c}" stroke-width="7" stroke-linecap="round"/>`;
+  s += holder(460, 1680) + holder(460, 1790) + holder(460, 1900);
+  s += `<g class="cur">` + [1680, 1790, 1900].map(y => lead(460, y + 25, 360, 1770, "#e53935") + lead(460, y + 55, 360, 1830, "#2b2b2b")).join("") + `</g>`;
+  s += `<path d="M360 1770h-50M360 1830h-50" stroke-width="9" stroke-linecap="round" stroke="#e53935"/><path d="M360 1830h-50" stroke-width="9" stroke-linecap="round" stroke="#2b2b2b"/>`;
+  s += `<rect x="346" y="1760" width="22" height="20" rx="4" fill="#bdbdbd"/><rect x="346" y="1820" width="22" height="20" rx="4" fill="#bdbdbd"/>`;
+  s += okMark(790, 1830, true, 34);
+  // the wrong way: black of one holder to red of the next (series) = 3 x 7.4 V
+  s += holder(1000, 1680) + holder(1000, 1790) + holder(1000, 1900);
+  [[1735, 1815], [1845, 1925]].forEach(([y1, y2]) => {
+    s += `<path d="M1000 ${y1}C930 ${y1} 930 ${y2} 1000 ${y2}" fill="none" stroke="#2b2b2b" stroke-width="7" stroke-linecap="round"/><path d="M1000 ${y1 + 1}C938 ${y1 + 4} 938 ${y2 - 4} 1000 ${y2 - 1}" fill="none" stroke="#e53935" stroke-width="3" stroke-dasharray="7 6"/>`
+      + `<g transform="translate(948 ${(y1 + y2) / 2})"><circle r="15" fill="#d93025" stroke="#fff" stroke-width="3"/><path d="M-6 -6l12 12m0-12-12 12" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></g>`;
+  });
+  s += `<g transform="translate(1390 1830)"><rect x="-62" y="-24" width="124" height="48" rx="8" fill="#ffd9d6" stroke="#d93025" stroke-width="3"/><text style="font:800 24px ui-monospace,Menlo,monospace;text-anchor:middle;dominant-baseline:central;fill:#a1150c">22 V</text></g>`;
+  s += okMark(1390, 1760, false, 30);
+  return s;
+}
+function learnFx(){
+  const strip = (x0, x1, y) => `<rect x="${x0}" y="${y - 12}" width="${x1 - x0}" height="24" rx="12" fill="#ffb30044" stroke="#ff8f00" stroke-width="3"/><path d="M${x0 + 12} ${y}H${x1 - 12}" stroke="#ff8f00" stroke-width="4"/>`;
+  let s = "";
+  for (const r in RAILX) s += `<rect x="${RAILX[r] - 11}" y="118" width="22" height="782" rx="11" fill="${RAILC[r]}22" stroke="${RAILC[r]}" stroke-width="3"/><path d="M${RAILX[r]} 136V880" stroke="${RAILC[r]}" stroke-width="3" stroke-dasharray="2 8"/>`;
+  [5, 6].forEach(r => { s += strip(394, 526, rowY(r)) + strip(566, 698, rowY(r)); });
+  s += `<g class="pulse"><g transform="translate(546 ${(rowY(5) + rowY(6)) / 2})"><circle r="20" fill="#d93025" stroke="#fff" stroke-width="3"/><path d="M-7 -7l14 14m0-14-14 14" stroke="#fff" stroke-width="4" stroke-linecap="round"/></g></g>`;
+  s += `<path d="M${RAILX["L+"]} ${rowY(27)}H${RAILX["R+"]}" stroke="#d93025" stroke-width="4" stroke-dasharray="8 6"/>` + okMark(546, rowY(27), false, 15);
+  s += `<path d="M${RAILX["L-"]} ${rowY(30)}H${RAILX["R-"]}" stroke="#1e6fd9" stroke-width="4" stroke-dasharray="8 6"/>` + okMark(546, rowY(30), true, 15);
+  return s;
+}
+function jumpersFx(){
+  let s = `<ellipse cx="1300" cy="385" rx="26" ry="15" fill="none" stroke="#1f9d55" stroke-width="4"/>` + okMark(1338, 398, true, 12);
+  [[1386, 1405], [1510, 1529]].forEach(([x, cx]) => {
+    s += `<g class="lift"><rect x="${x}" y="440" width="38" height="24" rx="3" fill="#0d0d0d" stroke="#444"/></g>`;
+    s += `<g transform="translate(${cx} 372)"><path d="M0 18V-26M-10 -14 0 -26l10 12" fill="none" stroke="#d93025" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+  });
+  return s;
+}
+function spinFx(){
+  let s = "";
+  for (const m in MOTX){ const M = MOTX[m], x = M.L ? M.x - 26 : M.x + 140, y = M.y + 40; s += `<g class="pulse"><path d="M${x - 14} ${y}l14 -20 14 20M${x - 14} ${y + 20}l14 -20 14 20" fill="none" stroke="#1f9d55" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></g>`; }
+  return s;
+}
+
+/* ---------- symbols for icons & part cards ---------- */
+(function buildDefs(){
+  let d = "";
+  for (const c of COMPS){ const b = BOX[c]; d += `<symbol id="sym-${c}" viewBox="${b[0] - 6} ${b[1] - 6} ${b[2] - b[0] + 12} ${b[3] - b[1] + 12}">${PARTDRAW[c]()}</symbol>`; }
+  $("#defs").innerHTML = d;
+})();
+const ico = (c, cls) => `<svg class="${cls || "ic"}" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid meet"><use href="#sym-${c}" width="10" height="10"/></svg>`;
+$("#g-parts").innerHTML = drawCar() + COMPS.map(c => PARTDRAW[c]()).join("");
+
+/* ---------- camera ---------- */
+const svg = $("#scene");
+let VB = {x:0, y:-440, w:1760, h:1560}, camRaf = 0, lastBox = FULL, CHIPS = [];
+const SCENE = [-30, -470, 1790, 1150];
+let CHIPMAX = 1.6, LENS = null, BOUNDED = true;
+let TOPINSET = 0;
+function fitBox(b){
+  const W = svg.clientWidth || 1, Hs = svg.clientHeight || 1, H = Math.max(80, Hs - TOPINSET), a = W / H;
+  let [x0, y0, x1, y1] = b, w = x1 - x0, h = y1 - y0;
+  const minW = Math.min(1760, Math.max(360, 520 * Math.min(1, a)));
+  if (w < minW){ x0 -= (minW - w) / 2; w = minW; }
+  if (h < 240){ y0 -= (240 - h) / 2; h = 240; }
+  if (w / h < a){ const nw = h * a; x0 -= (nw - w) / 2; w = nw; } else { const nh = w / a; y0 -= (nh - h) / 2; h = nh; }
+  if (BOUNDED){
+    // keep the camera on the bench: no empty band above or beside the parts
+    const fit = (v, len, lo, hi) => len >= hi - lo ? lo + (hi - lo - len) / 2 : Math.max(lo, Math.min(hi - len, v));
+    x0 = fit(x0, w, SCENE[0], SCENE[2]); y0 = fit(y0, h, SCENE[1], SCENE[3]);
+  }
+  if (TOPINSET){ const extra = h * TOPINSET / H; y0 -= extra; h += extra; }
+  return {x:x0, y:y0, w, h};
+}
+function applyVB(){
+  svg.setAttribute("viewBox", `${f(VB.x)} ${f(VB.y)} ${f(VB.w)} ${f(VB.h)}`);
+  const s = VB.w / (svg.clientWidth || 1), k = Math.max(1, Math.min(s, CHIPMAX)), placed = [];
+  // badges stay put; labels slide aside until no two overlap
+  const order = CHIPS.filter(c => c.el).sort((a, b) => (b.fixed ? 1 : 0) - (a.fixed ? 1 : 0));
+  for (const c of order){
+    const kk = c.fixed ? 1 : k;
+    let x = c.x + (c.sx || 0) + c.ox * kk, y = c.y + (c.sy || 0) + c.oy * kk;
+    const hw = (c.w / 2 + 2) * kk, hh = (c.h / 2 + 2) * kk;
+    if (!c.fixed) for (let t = 0; t < 14; t++){
+      const r = placed.find(r => Math.abs(r.x - x) < r.hw + hw && Math.abs(r.y - y) < r.hh + hh);
+      if (!r) break;
+      const px = r.hw + hw - Math.abs(r.x - x), py = r.hh + hh - Math.abs(r.y - y);
+      if (px < py) x += (x >= r.x ? 1 : -1) * (px + .5); else y += (y >= r.y ? 1 : -1) * (py + .5);
+    }
+    placed.push({x, y, hw, hh});
+    c.el.setAttribute("transform", `translate(${f(x)} ${f(y)}) scale(${c.fixed ? 1 : f(k * 100) / 100})`);
+  }
+  // magnifier lenses on the two ends when the view is too far out to read the holes
+  const on = !!LENS && s > 1.15;
+  $("#stage").classList.toggle("lenses-on", on);
+  if (on) LENS.forEach((L, i) => {
+    const el = i ? $("#lensB") : $("#lensA");
+    el.querySelector("svg").setAttribute("viewBox", `${f(L.x - 80)} ${f(L.y - 80)} 160 160`);
+    el.style.borderColor = L.col;
+    const pc = el.querySelector(".pchip"); pc.textContent = L.t || ""; pc.style.display = L.t ? "" : "none";
+    pc.style.background = L.bg || "#fff"; pc.style.color = L.fg || "#1f2933"; pc.style.borderColor = L.col;
+  });
+}
+function camTo(b, instant){
+  lastBox = b;
+  const t = fitBox(b), s0 = {...VB}, t0 = performance.now(), dur = (instant || REDUCE) ? 0 : 560;
+  cancelAnimationFrame(camRaf);
+  const step = now => {
+    let u = dur ? Math.min(1, (now - t0) / dur) : 1;
+    u = u < .5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+    VB = {x:s0.x + (t.x - s0.x) * u, y:s0.y + (t.y - s0.y) * u, w:s0.w + (t.w - s0.w) * u, h:s0.h + (t.h - s0.h) * u};
+    applyVB();
+    if (u < 1) camRaf = requestAnimationFrame(step);
+  };
+  step(t0);
+}
+function zoomAt(k, px, py){
+  const r = svg.getBoundingClientRect();
+  const fx = px == null ? .5 : (px - r.left) / r.width, fy = py == null ? .5 : (py - r.top) / r.height;
+  const nw = Math.max(160, Math.min(2600, VB.w * k)), nh = VB.h * nw / VB.w;
+  VB = {x:VB.x + (VB.w - nw) * fx, y:VB.y + (VB.h - nh) * fy, w:nw, h:nh}; applyVB();
+}
+$("#zin").onclick = () => zoomAt(.75); $("#zout").onclick = () => zoomAt(1.33); $("#zfit").onclick = () => camTo(lastBox);
+svg.addEventListener("wheel", e => { e.preventDefault(); zoomAt(e.deltaY > 0 ? 1.12 : .89, e.clientX, e.clientY); }, {passive:false});
+(function pan(){
+  const pts = new Map(); let moved = false, pinch0 = 0;
+  svg.addEventListener("pointerdown", e => { pts.set(e.pointerId, {x:e.clientX, y:e.clientY}); moved = false; if (pts.size === 2){ const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); } });
+  svg.addEventListener("pointermove", e => {
+    const p = pts.get(e.pointerId); if (!p) return;
+    const s = VB.w / (svg.clientWidth || 1);
+    if (pts.size === 1){
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      if (!moved && Math.hypot(dx, dy) < 5) return;
+      if (!moved){ moved = true; try { svg.setPointerCapture(e.pointerId); } catch (_){} }
+      VB.x -= dx * s; VB.y -= dy * s; applyVB(); svg.classList.add("drag");
+    } else if (pts.size === 2){
+      const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch0 && d) zoomAt(pinch0 / d, (a.x + b.x) / 2, (a.y + b.y) / 2); pinch0 = Math.hypot(e.clientX - (p === a ? b.x : a.x), e.clientY - (p === a ? b.y : a.y)); moved = true;
+    }
+    p.x = e.clientX; p.y = e.clientY;
+  });
+  const up = e => { pts.delete(e.pointerId); svg.classList.remove("drag"); if (pts.size < 2) pinch0 = 0; };
+  svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", up);
+  svg.addEventListener("click", e => { if (moved){ e.stopPropagation(); e.preventDefault(); } }, true);
+})();
+addEventListener("resize", () => camTo(lastBox, true));
+
+/* ---------- shared render bits ---------- */
+function union(boxes){ return [Math.min(...boxes.map(b => b[0])), Math.min(...boxes.map(b => b[1])), Math.max(...boxes.map(b => b[2])), Math.max(...boxes.map(b => b[3]))]; }
+function focusBox(pl){
+  const A = anchor(pl);
+  if (A.comp === "esp32") return [A.x - (A.n[0] < 0 ? 60 : 150), A.y - 80, A.x + (A.n[0] < 0 ? 150 : 60), A.y + 80];
+  if (A.comp === "l298n") return A.kind === "screw" && A.n[1] < 0 ? [A.x - 150, A.y - 40, A.x + 150, A.y + 150] : [A.x - 110, A.y - 90, A.x + 110, A.y + 70];
+  if (A.comp === "breadboard") return [A.x - 80, A.y - 70, A.x + 80, A.y + 70];
+  if (A.comp in MOTX) return [1112, -450, 1692, MOTX[A.comp].y + 80];
+  return BOX[A.comp];
+}
+function dirTo(pl, other){ const A = anchor(pl), B = anchor(other), dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1; return [dx / d, dy / d]; }
+let CHIPPED = new Set();
+function screwTag(A, col){
+  // the screw's own printed name, highlighted in place (narrower than the 35-unit screw pitch, so neighbours never touch)
+  const ly = A.n[1] < 0 ? A.y + 62 : A.y - 56, w = Math.min(32, A.pin.length * 6.4 + 6);
+  return `<g><rect x="${A.x - w / 2}" y="${ly - 9}" width="${w}" height="18" rx="5" fill="#1f2933" stroke="${col}" stroke-width="2.5"/>${txt(A.x, ly, A.pin, {s:10})}</g>`;
+}
+function headerTag(A, col){
+  // L298N control pins: highlight the pin's own vertical label (pitch 20, tag 17 wide)
+  const x = A.pin === "ENA" ? 1405 : A.pin === "ENB" ? 1529 : A.x;
+  return `<g><rect x="${x - 8.5}" y="${396}" width="17" height="42" rx="5" fill="#1f2933" stroke="${col}" stroke-width="2.5"/>${txt(x, 432, A.pin, {s:10.5, a:"start", r:-90})}<circle cx="${A.x}" cy="${A.y}" r="7" fill="none" stroke="${col}" stroke-width="3"/></g>`;
+}
+function chip(pl, col, dirN, extra){
+  const L = chipLabel(pl); if (!L) return "";
+  const A = anchor(pl);
+  if (A.comp in MOTX) return "";   // the motor's big name tag already says FL / RL / FR / RR
+  if (CHIPPED.has(pl)) return ""; CHIPPED.add(pl);
+  if (A.kind === "screw") return `<g class="tagscrew">${screwTag(A, col)}</g>`;
+  if (A.comp === "l298n") return `<g class="tagscrew">${headerTag(A, col)}</g>`;
+  const ic = extra && extra.icon, iw = ic ? 30 : 0, w = L.t.length * 8.6 + 16 + iw;
+  const e = {x:A.x, y:A.y, w, h:26};
+  if (A.kind === "hole"){ const d = dirN || [0, -1]; e.ox = -d[0] * 30; e.oy = -d[1] * 30; }
+  else if (A.kind === "screw"){ e.sx = -A.n[0] * 22; e.sy = -A.n[1] * 22; e.ox = -A.n[0] * 44; e.oy = -A.n[1] * 44; }
+  else { const n = A.n || [0, 1]; e.ox = -n[0] * (w / 2 + 6) * (n[0] ? 1 : 0) - n[1] * 0; e.oy = -n[1] * 34; if (!n[0]) e.ox = 0; }
+  CHIPS.push(e);
+  return `<g class="chip" data-chip="${CHIPS.length - 1}"><rect x="${-w / 2}" y="-13" width="${w}" height="26" rx="8" fill="${L.bg}" stroke="${col}" stroke-width="3"/>`
+    + (ic ? `<svg x="${-w / 2 + 3}" y="-11" width="28" height="22" viewBox="0 0 10 10"><use href="#sym-${ic}" width="10" height="10"/></svg>` : "")
+    + `<text x="${iw / 2}" y="0" style="fill:${L.fg}">${esc(L.t)}</text></g>`;
+}
+function splitTags(html){ const tags = [], rest = html.replace(/<g class="tagscrew">([\s\S]*?<\/g>)<\/g>/g, (_, t) => { tags.push(t); return ""; }); return [rest, tags.join("")]; }
+function bindChips(){ document.querySelectorAll("#g-chips [data-chip]").forEach(el => { CHIPS[+el.dataset.chip].el = el; }); applyVB(); }
+function stripRect(st, col){
+  if (st.startsWith("rail:")){ const r = st.slice(5); return `<rect x="${RAILX[r] - 11}" y="118" width="22" height="782" rx="11" fill="${RAILC[r]}22" stroke="${RAILC[r]}" stroke-width="2.5" stroke-dasharray="6 5"/>`; }
+  const row = parseInt(st, 10), half = st.slice(-1), y = rowY(row);
+  const [x0, x1] = half === "L" ? [394, 526] : [566, 698];
+  return `<rect x="${x0}" y="${y - 12}" width="${x1 - x0}" height="24" rx="12" fill="${col || "#ffb300"}33" stroke="${col || "#ff8f00"}" stroke-width="2.5"/>`;
+}
+function badge(pl, n, pulse){
+  const A = anchor(pl), n0 = A.n || [0, -1];
+  CHIPS.push({x:A.x, y:A.y, sx:-n0[0] * 22 + 13, sy:-n0[1] * 22 + 13, ox:0, oy:0, w:20, h:20, fixed:true});
+  return `<g class="chip" data-chip="${CHIPS.length - 1}"><g class="${pulse ? "pulse" : ""}"><circle r="10" fill="#ff6d00" stroke="#fff" stroke-width="2.5"/><text x="0" y="0" style="fill:#fff;font-size:12px">${n}</text></g></g>`;
+}
+function setWorld(cls){ $("#core").setAttribute("class", cls.filter(Boolean).join(" ")); }
+
+/* ---------- BUILD view ---------- */
+let cur = Math.max(0, Math.min(STEPS.length - 1, parseInt(store.get("ew-step") || "0", 10) || 0));
+const dotsEl = $("#dots");
+dotsEl.innerHTML = STEPS.map((s, i) => {
+  const c = s.kind === "resistor" ? "#d8b98a" : s.kind === "wire" ? wc(s.colour) : "#cfd8dc";
+  const extra = s.colour === "white" ? ";box-shadow:0 0 0 1px #6d737a" : "";
+  return `<a data-step="${i}" title="${i + 1}" style="background:${c}${extra}"></a>`;
+}).join("");
+dotsEl.addEventListener("click", e => { const a = e.target.closest("a[data-step]"); if (a) go(+a.dataset.step); });
+$("#prev").onclick = () => go(cur - 1); $("#next").onclick = () => go(cur + 1);
+$("#infobtn").onclick = () => { const on = !$("#info").classList.contains("on"); $("#info").classList.toggle("on", on); $("#infobtn").classList.toggle("on", on); store.set("ew-info", on ? "1" : ""); };
+if (store.get("ew-info") === "1"){ $("#info").classList.add("on"); $("#infobtn").classList.add("on"); }
+addEventListener("keydown", e => { if (view !== "build") return; if (e.key === "ArrowRight") go(cur + 1); if (e.key === "ArrowLeft") go(cur - 1); });
+
+function go(i){ cur = Math.max(0, Math.min(STEPS.length - 1, i)); store.set("ew-step", String(cur)); renderBuild(); }
+function stepBefore(name){ return STEPS.findIndex(s => s.vis && s.vis.type === name); }
+function renderBuild(){
+  const s = STEPS[cur], v = s.vis || {};
+  TOPINSET = 0; CHIPS = []; CHIPPED = new Set();
+  const curK = ITEMS.map((it, k) => it.si === cur ? k : -1).filter(k => k >= 0);
+  const curPlaces = new Set(curK.flatMap(k => [ITEMS[k].a, ITEMS[k].b]));
+  const curStrips = new Set([...curPlaces].map(stripOf).filter(Boolean));
+  const showAll = v.type === "all" || v.type === "spin";
+  let wires = "", top = "", strips = "", fx = "", chips = "";
+  ITEMS.forEach((it, k) => {
+    if (it.si > cur) return;
+    if (it.si === cur){ top += wireSVG(k, {cur:true}); return; }
+    let op = showAll ? 1 : .2;
+    if (!showAll && (curPlaces.has(it.a) || curPlaces.has(it.b))) op = .55;
+    else if (!showAll && [it.a, it.b].some(p => curStrips.has(stripOf(p)))) op = .42;
+    wires += wireSVG(k, {op});
+  });
+  // joined holes of the current breadboard strips
+  curK.forEach(k => [ITEMS[k].a, ITEMS[k].b].forEach(pl => { const st = stripOf(pl); if (st) strips += stripRect(st, ITEMS[k].kind === "resistor" ? "#ff8f00" : wc(ITEMS[k].colour) === "#ffffff" ? "#6d737a" : wc(ITEMS[k].colour)); }));
+  // rings + pin chips on both ends of the current wire(s)
+  const boxes = [];
+  curK.forEach(k => {
+    const it = ITEMS[k], col = it.kind === "resistor" ? "#ff8f00" : (it.colour === "white" ? "#6d737a" : wc(it.colour));
+    const g = it.kind === "resistor" ? null : geom(k);
+    [[it.a, g && g.n1], [it.b, g && g.n2]].forEach(([pl, dn]) => {
+      const A = anchor(pl);
+      fx += `<circle class="ring" cx="${A.x}" cy="${A.y}" r="16" stroke="${col}"/>`;
+      if (!it.implied || pl.startsWith("l298n")) chips += chip(pl, col, dn || dirTo(pl, pl === it.a ? it.b : it.a));
+      boxes.push(focusBox(pl));
+    });
+  });
+  // places that hold 2 wires (screws): show the badge
+  const counted = {};
+  ITEMS.forEach(it => { if (it.si <= cur || showAll) [it.a, it.b].forEach(p => { if (anchor(p).kind !== "hole") counted[p] = (counted[p] || 0) + 1; }); });
+  for (const p in counted) if (counted[p] >= 2 && (curPlaces.has(p) || showAll)) chips += badge(p, counted[p], curPlaces.has(p));
+  // world state
+  const capsOff = cur > stepBefore("jumpers") || v.type === "jumpers";
+  const swOn = v.switch === "on" || v.type === "enafind" || v.type === "spin";
+  setWorld([capsOff && "caps-off", swOn && "sw-on", cur >= stepBefore("enafind") && "ena-marked", v.type === "spin" && "spin"]);
+  // special visuals
+  let box, lens = null;
+  BOUNDED = !(v.type === "charge" || v.type === "holders"); CHIPMAX = 1.6;
+  if (curK.length){
+    const it = ITEMS[curK[0]], col = it.kind === "resistor" ? "#ff8f00" : (it.colour === "white" ? "#6d737a" : wc(it.colour));
+    lens = [it.a, it.b].map(pl => { const A = anchor(pl), L = chipLabel(pl) || {}; return {x:A.x, y:A.y, t:A.comp in MOTX ? null : L.t, bg:L.bg, fg:L.fg, col}; });
+  }
+  const meterLens = st => [{x:st.r.x, y:st.r.y + 20, t:"+", bg:"#d32f2f", fg:"#fff", col:"#d32f2f"}, {x:st.b.x, y:st.b.y + 20, t:"\u2212", bg:"#222", fg:"#fff", col:"#222"}];
+  if (v.type === "charge"){ fx += vigCharge(); box = VIG.charge; }
+  else if (v.type === "holders"){ fx += vigHolders(); box = VIG.holders; }
+  else if (v.type === "meter"){
+    const st = {b:probePos(v.p[1]), r:probePos(v.p[0]), d:v.read, ok:v.ok};
+    const mx = v.p[0].startsWith("battery") ? 1560 : 150, my = v.p[0].startsWith("battery") ? 900 : 560;
+    fx += meter(mx, my, [st], "volt"); lens = meterLens(st);
+    box = union([[mx - 20, my - 20, mx + 180, my + 230], [st.b.x - 60, st.b.y - 60, st.b.x + 60, st.b.y + 60], [st.r.x - 60, st.r.y - 60, st.r.x + 60, st.r.y + 60]]);
+    if (v.p[0].startsWith("battery")) box = union([box, BOX.battery, BOX.switch]);
+  }
+  else if (v.type === "enafind"){
+    const b = probePos("rail:L-@1"), P = p => ({x:L298[p][0], y:L298[p][1] + 4});
+    lens = meterLens({r:P("ENA"), b});
+    fx += meter(1580, 540, [{b, r:P("ENA5"), d:"5.0 V", ok:false}, {b, r:P("ENA"), d:"0.0 V", ok:true}, {b, r:P("ENB5"), d:"5.0 V", ok:false}, {b, r:P("ENB"), d:"0.0 V", ok:true}], "volt");
+    box = [300, 90, 1730, 760];
+  }
+  else if (v.type === "beep"){
+    const pr = (a, b) => ({r:probePos(a), b:probePos(b), d:"OL", ok:true});
+    lens = meterLens(pr("rail:L+@20", "rail:L-@20"));
+    fx += meter(820, 900, [pr("rail:L+@20", "rail:L-@20"), pr("rail:R+@20", "rail:R-@20"), pr("l298n:12V", "l298n:GND")], "beep");
+    box = [280, 80, 1580, 1115];
+  }
+  else if (v.type === "jumpers"){ fx += jumpersFx(); box = [1220, 320, 1570, 490]; }
+  else if (v.type === "learn"){ fx += learnFx(); box = BOX.breadboard; }
+  else if (v.type === "all"){ fx += okMark(880, 990, true, 60); box = FULL; }
+  else if (v.type === "spin"){ fx += spinFx(); box = FULL; }
+  else box = boxes.length ? union(boxes) : FULL;
+  box = [box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40];
+  LENS = lens;
+  $("#g-wires").innerHTML = wires + top;
+  $("#g-strips").innerHTML = strips;
+  const [chipHtml, tagHtml] = splitTags(chips);
+  $("#g-fx").innerHTML = fx + tagHtml;
+  $("#g-chips").innerHTML = chipHtml;
+  $("#g-under").innerHTML = "";
+  bindChips();
+  camTo(box);
+  // bar + words
+  $("#count").innerHTML = `${cur + 1}<small> / ${STEPS.length}</small>`;
+  $("#prev").disabled = cur === 0; $("#next").disabled = cur === STEPS.length - 1;
+  dotsEl.querySelectorAll("a").forEach((a, i) => { a.classList.toggle("on", i === cur); a.classList.toggle("done", i < cur); });
+  const on = dotsEl.children[cur]; if (on && on.scrollIntoView) on.scrollIntoView({block:"nearest", inline:"center"});
+  $("#info .steptitle").textContent = `${s.n}. ${s.title}`;
+  $("#info .say").innerHTML = (s.say || []).map(t => `<li>${esc(t)}</li>`).join("");
+  $("#info .why").textContent = s.why || "";
+  const sh = $("#info .shared"); sh.textContent = s.shared || ""; sh.style.display = s.shared ? "" : "none";
+}
+
+/* ---------- EXPLORE view ---------- */
+let sel = COMPS.includes(store.get("ew-comp")) ? store.get("ew-comp") : "esp32", isolate = -1;
+$("#picker").innerHTML = COMPS.map(c => `<button data-comp="${c}" title="${esc(CNAME[c])}">${ico(c, "")}<span>${esc(CNAME[c])}</span></button>`).join("");
+$("#picker").addEventListener("click", e => { const b = e.target.closest("button[data-comp]"); if (b) pick(b.dataset.comp); });
+svg.addEventListener("click", e => { if (view !== "explore") return; const g = e.target.closest("[data-comp]"); if (g && COMPS.includes(g.dataset.comp)) pick(g.dataset.comp); });
+function pick(c){ sel = c; isolate = -1; store.set("ew-comp", c); renderExplore(); }
+function exploreEntries(C){
+  const out = [], seen = new Set(), visited = new Set();
+  const touches = (k, st) => [ITEMS[k].a, ITEMS[k].b].map((p, e) => stripOf(p) === st ? e : -1).filter(e => e >= 0);
+  function expand(pl, fromK, depth){
+    const st = stripOf(pl); if (!st || st.startsWith("rail:") || visited.has(st)) return;
+    visited.add(st);
+    ITEMS.forEach((it, k) => {
+      if (k === fromK || seen.has(k)) return;
+      const es = touches(k, st); if (!es.length) return;
+      const nearE = es[0], far = nearE ? it.a : it.b;
+      seen.add(k); out.push({k, rev:nearE === 1, depth, far, via:pl});
+      if (compOf(far) === "breadboard") expand(far, k, depth + 1);
+    });
+  }
+  ITEMS.forEach((it, k) => {
+    const ca = compOf(it.a), cb = compOf(it.b);
+    if (ca !== C && cb !== C) return;
+    const nearA = ca === C, far = nearA ? it.b : it.a;
+    seen.add(k); out.push({k, rev:!nearA, depth:0, far, near:nearA ? it.a : it.b});
+  });
+  if (C !== "breadboard") out.slice().forEach(en => { if (compOf(en.far) === "breadboard") expand(en.far, en.k, 1); });
+  return out;
+}
+function renderExplore(){
+  const C = sel; TOPINSET = ($("#picker").offsetHeight || 0) + 6; CHIPS = []; CHIPPED = new Set(); LENS = null; BOUNDED = true; CHIPMAX = 1.15;
+  const ent = exploreEntries(C);
+  const keep = new Set([C, ...ent.map(e => compOf(e.far))]);
+  document.querySelectorAll("#g-parts .part").forEach(g => { g.classList.toggle("keep", keep.has(g.dataset.comp)); g.classList.toggle("sel", g.dataset.comp === C); });
+  setWorld(["dim", "caps-off", "ena-marked"]);
+  let wires = "", strips = "", chips = "";
+  const stripSet = new Set(), boxes = [BOX[C]];
+  ent.forEach((en, idx) => {
+    const it = ITEMS[en.k], col = it.kind === "resistor" ? "#ff8f00" : (it.colour === "white" ? "#6d737a" : wc(it.colour));
+    const op = isolate >= 0 && isolate !== idx ? .12 : (en.depth ? .9 : 1);
+    wires += wireSVG(en.k, {rev:en.rev, flow:it.kind !== "resistor", op});
+    if (isolate >= 0 && isolate !== idx) return;
+    const g = it.kind === "resistor" ? null : geom(en.k, en.rev);
+    const nearPl = en.rev ? it.b : it.a;
+    [nearPl, en.far].forEach(p => { const st = stripOf(p); if (st) stripSet.add(st + "|" + col); });
+    chips += chip(en.far, col, g ? g.n2 : dirTo(en.far, nearPl), {icon:compOf(en.far) !== C ? compOf(en.far) : null});
+    if (en.depth === 0) chips += chip(nearPl, col, g ? g.n1 : dirTo(nearPl, en.far));
+    const fc = compOf(en.far);
+    boxes.push(fc === "breadboard" || fc === "esp32" || fc === "l298n" ? focusBox(en.far) : BOX[fc]);
+  });
+  stripSet.forEach(x => { const [st, col] = x.split("|"); strips += stripRect(st, col); });
+  const [chipHtml, tagHtml] = splitTags(chips);
+  $("#g-wires").innerHTML = wires; $("#g-strips").innerHTML = strips; $("#g-fx").innerHTML = tagHtml; $("#g-chips").innerHTML = chipHtml;
+  bindChips();
+  let box = union(boxes);
+  if (isolate >= 0){ const en = ent[isolate]; const it = ITEMS[en.k]; box = union([focusBox(it.a), focusBox(it.b)]); }
+  camTo([box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40]);
+  $("#picker").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.comp === C));
+  const pb = $("#picker").querySelector("button.on"); if (pb && pb.scrollIntoView) pb.scrollIntoView({block:"nearest", inline:"center"});
+  // side list: pin -> wire -> other part + pin
+  const pc = (pl, col) => { const L = chipLabel(pl); return L ? `<span class="pchip" style="background:${L.bg};color:${L.fg};border-color:${col}">${esc(L.t)}</span>` : ""; };
+  let h = `<div class="hd">${ico(C, "")}<b>${esc(CNAME[C])}</b></div>`;
+  ent.forEach((en, idx) => {
+    const it = ITEMS[en.k], col = it.kind === "resistor" ? "#ff8f00" : wc(it.colour);
+    const nearPl = en.rev ? it.b : it.a, fc = compOf(en.far);
+    const line = it.kind === "resistor"
+      ? `<svg width="60" height="16" viewBox="0 -8 60 16" style="flex:1"><line x1="0" y1="0" x2="60" y2="0" stroke="#8e959c" stroke-width="2.6"/>${resistorBody(60, it.res && it.res.bands, 0)}</svg>`
+      : `<span class="ln" style="background:${col};${it.colour === "white" ? "box-shadow:inset 0 0 0 1px #6d737a" : ""}"></span>`;
+    h += `<div class="xrow${en.depth ? " hop" : ""}${isolate === idx ? " on" : ""}" data-i="${idx}">${en.depth ? "<span>↳</span>" : ""}${pc(nearPl, col)}${line}${ico(fc)}${pc(en.far, col)}</div>`;
+  });
+  $("#xpanel").innerHTML = h;
+}
+$("#xpanel").addEventListener("click", e => { const r = e.target.closest(".xrow"); if (!r) return; const i = +r.dataset.i; isolate = isolate === i ? -1 : i; renderExplore(); });
+
+/* ---------- PARTS view ---------- */
+(function buildParts(){
+  const c = D.counts, J = c.jumpers;
+  const card = (svgInner, vb, q, nm) => `<div class="pcard"><svg viewBox="${vb}">${svgInner}</svg><div class="q">×${q}</div><div class="nm">${esc(nm)}</div></div>`;
+  const use = (id, q, nm) => { const b = BOX[id]; return card(`<use href="#sym-${id}" x="${b[0] - 6}" y="${b[1] - 6}" width="${b[2] - b[0] + 12}" height="${b[3] - b[1] + 12}"/>`, `${b[0] - 6} ${b[1] - 6} ${b[2] - b[0] + 12} ${b[3] - b[1] + 12}`, q, nm); };
+  const jumper = (a, b, col) => {
+    const end = (x, t, flip) => t === "f" ? `<rect x="${x - 9}" y="${flip ? 30 : 30}" width="18" height="34" rx="3" fill="#161616"/>` : `<rect x="${x - 7}" y="34" width="14" height="22" rx="2" fill="#161616"/><rect x="${x - 2}" y="${flip ? 56 : 56}" width="4" height="14" fill="#c3c7cc"/>`;
+    return `<path d="M40 40C40 -10 160 -10 160 40" fill="none" stroke="${col}" stroke-width="7" stroke-linecap="round"/>` + end(40, a) + end(160, b);
+  };
+  let h = `<div class="grid">`;
+  h += use("esp32", 1, "ESP32-S (WROOM-32)") + use("l298n", 1, "L298N") + use("motor_left_front", 4, "TT motor + wheel")
+     + card(`<use href="#sym-sonar_front" x="0" y="0" width="130" height="222"/>`, "0 0 130 222", 3, "HC-SR04") + use("imu", 1, "MPU-6050")
+     + use("breadboard", 1, "Breadboard (30 rows)") + use("switch", 1, "On/off switch");
+  h += card(holder(10, 10) + holder(10, 100) + holder(10, 190), "0 0 300 280", 3, "2-cell holder (all 3, side by side)");
+  h += card([0, 1, 2, 3, 4, 5].map(i => cell(16 + i * 76, 20, 60, 150)).join(""), "0 0 470 180", 6, "3.7 V 1200 mAh cells");
+  h += card(jumper("f", "m", "#2fa84f"), "0 0 200 80", J["female-male"], "female ↔ male jumper");
+  h += card(jumper("f", "f", "#1e6fd9"), "0 0 200 80", J["female-female"], "female ↔ female jumper");
+  h += card(jumper("m", "m", "#e53935"), "0 0 200 80", J["male-male"], "male ↔ male jumper");
+  c.resistors.forEach(r => { h += card(`<g transform="translate(4 30) scale(2.5)"><line x1="0" y1="0" x2="77" y2="0" stroke="#8e959c" stroke-width="1.4"/>${resistorBody(77, r.bands, 0)}</g>`, "0 0 200 60", r.qty, r.value + " resistor"); });
+  h += card(`<g transform="translate(-110 -10)">${meter(150, 150, [{b:{x:160, y:30}, r:{x:260, y:30}, d:"8.0 V", ok:true}], "volt").replace(/<circle r="9"[^>]*class="ring"\/>/g, "")}</g>`, "0 0 240 360", 1, "Multimeter");
+  h += `</div>`;
+  const pins = D.pins.map(p => `<tr><td><b>${esc(p.label)}</b></td><td>GPIO${p.gpio}</td><td>${esc(p.to)}</td></tr>`).join("");
+  h += `<details class="more"><summary>ⓘ Pins and sources</summary><table class="pins"><tr><th>Board label</th><th>GPIO</th><th>Goes to</th></tr>${pins}</table>`
+     + `<p>Battery: 3 holders side by side = 7.4 V (8.4 V full), 3600 mAh. Low warning ${D.battery.warn} V, stop ${D.battery.stop} V.</p><ul>`
+     + D.sources.map(s => `<li><a href="${esc(s.u)}" target="_blank" rel="noopener">${esc(s.t)}</a></li>`).join("") + `</ul></details>`;
+  $("#parts").innerHTML = h;
+})();
+
+/* ---------- views ---------- */
+let view = ["build", "explore", "parts"].includes(store.get("ew-view")) ? store.get("ew-view") : "build";
+function setView(v){
+  view = v; store.set("ew-view", v);
+  document.body.className = "v-" + v;
+  document.querySelectorAll("nav.tabs button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  document.querySelectorAll("#g-parts .part").forEach(g => g.classList.remove("keep", "sel"));
+  requestAnimationFrame(() => { if (v === "build") renderBuild(); else if (v === "explore") renderExplore(); });
+  if (v === "build") renderBuild(); else if (v === "explore") renderExplore();
+}
+document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => setView(b.dataset.view));
+window.guideGo = i => { if (view !== "build") setView("build"); go(i); return {step:cur, title:$("#info .steptitle").textContent}; };
+window.guideExplore = c => { if (view !== "explore") setView("explore"); pick(c); return exploreEntries(c).length; };
+window.guideData = {items:ITEMS.length, comps:COMPS};
+setView(view);
+</script>
+</body>
+</html>

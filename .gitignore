@@ -1,0 +1,161 @@
+# =============================================================================
+# EchoMaze .gitignore
+# The public repository contains the product only: firmware, ROS 2 stack, apps,
+# protocol, simulation, hardware docs, tooling and tests. Everything below is
+# either generated, machine-local, private, or development-process material.
+# =============================================================================
+
+# --- Secrets -----------------------------------------------------------------
+secrets.h
+!secrets.h.example
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+assistant.env
+
+# --- Dependencies, builds, caches -------------------------------------------
+node_modules/
+dist/
+dist-web/
+.expo/
+target/
+build/
+/install/
+/log/
+/logs/
+.pio/
+.venv/
+.venv-*/
+venv/
+environments/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+apps/mobile/android/app/build/
+apps/mobile/android/build/
+apps/mobile/android/.gradle/
+apps/mobile/android/.cxx/
+apps/mobile/android/local.properties
+
+# --- Binaries, logs, crash dumps ---------------------------------------------
+*.apk
+*.aab
+*.ipa
+*.log
+*.strace
+/core
+core.[0-9]*
+*.orig
+*.rej
+*.swp
+.DS_Store
+
+# --- Images: only app icons / brand assets are versioned ---------------------
+# Test runs write screenshots all over the tree; never commit them.
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.mp4
+*.mov
+!apps/web/public/**
+!apps/mobile/assets/**
+!apps/mobile/android/app/src/main/res/**
+
+# --- Machine-local / private material (never published) ----------------------
+# Agent / editor scratch files
+.tmp*/
+.tmp*
+*_tmp.py
+*_tmp.sh
+*.tmp
+weather-station/
+.claude/
+.idea/
+.vscode/
+*.code-workspace
+orchestration-reports/
+output/
+input/
+e2e-evidence
+GEN1-PLAN.json
+*-PLAN.json
+NOTES.md
+RCA-*.md
+run_batch*.sh
+run_replay_batch*.sh
+release/
+**/TEST_REPORT.md
+**/DELIVERY-REPORT.md
+**/EVIDENCE.json
+**/EVIDENCE.md
+
+# --- Retired earlier generations (kept only in the private archive) ----------
+# Arduino Uno firmware, avr8js simulator, Rust gateway, Nav2/SLAM stack, v1 host tools.
+/firmware/
+/simulation/
+/backend/
+/Cargo.toml
+/Cargo.lock
+/host-tools/
+/sim_spike/
+/docs/PROTOCOL.md
+/docs/SIMULATOR-API.md
+ros2_ws/src/car_ros2_bridge/
+ros2_ws/src/car_bringup/
+ros2_ws/scripts/
+ros2_ws/maps/
+ros2_ws/config/
+ros2_ws/src/echomaze_sim/SIM_HAL_FIRMWARE_SCHEDULE.md
+hardware/connections.json
+hardware/connections.schema.json
+hardware/validate.py
+hardware/tests/
+hardware/CONNECTION-GUIDE.md
+hardware/CALIBRATION.md
+hardware/CHANGELOG.md
+hardware/legacy/
+hardware/guide-screenshots/
+hardware/assets/_downloads/
+tools/project.py
+tools/legacy/
+tools/run_live_acceptance.py
+tools/test_sim_proofs.py
+tools/verify_*.py
+tools/capture_*.py
+tools/repro_*.py
+tools/run_*_proof.py
+tools/probe_*.py
+scripts/audit_wrong_edges.py
+apps/mobile/tools/mock-gateway/capture_*.py
+tests/browser_soak/
+tests/e2e/run_final_matrix.py
+tests/e2e/run_reruns_batch.py
+tests/e2e/run_rtf_experiments.py
+tests/run_*qa_tests.py
+tests/test_*.py
+tests/*.js
+tests/scenarios/*.js
+
+# Simulator diagnostics: only the modules, models and worlds the test-suite imports.
+ros2_ws/src/echomaze_sim/diagnostics/*
+!ros2_ws/src/echomaze_sim/diagnostics/adapter_flag_checks.py
+!ros2_ws/src/echomaze_sim/diagnostics/canon_verify.py
+!ros2_ws/src/echomaze_sim/diagnostics/fw_capture.py
+!ros2_ws/src/echomaze_sim/diagnostics/run_suite_bc_final.py
+!ros2_ws/src/echomaze_sim/diagnostics/run_suite_reval_v2.py
+!ros2_ws/src/echomaze_sim/diagnostics/models/
+!ros2_ws/src/echomaze_sim/diagnostics/models_explicit/
+!ros2_ws/src/echomaze_sim/diagnostics/worlds/

@@ -1,0 +1,8 @@
+# mode: "ESCAPE" | "A_TO_B" | "MANUAL" (MANUAL = stop autonomy, hand control to the teleop)
+string mode
+# goal cell (A_TO_B only): row = +north, col = +east; ignored otherwise
+int16 goal_row
+int16 goal_col
+---
+bool success
+string message

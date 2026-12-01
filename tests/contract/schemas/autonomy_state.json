@@ -1,0 +1,203 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AutonomyState",
+  "type": "object",
+  "required": [
+    "mode",
+    "stage",
+    "pose",
+    "maze"
+  ],
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "MANUAL",
+        "ESCAPE",
+        "A_TO_B",
+        "SCAN"
+      ]
+    },
+    "stage": {
+      "type": "string"
+    },
+    "goal": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "row",
+        "col"
+      ],
+      "properties": {
+        "row": {
+          "type": "integer"
+        },
+        "col": {
+          "type": "integer"
+        }
+      }
+    },
+    "fault_reason": {
+      "type": "string"
+    },
+    "exit": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "pose": {
+      "type": "object",
+      "required": [
+        "row",
+        "col",
+        "heading",
+        "heading_label",
+        "x",
+        "y",
+        "theta"
+      ],
+      "properties": {
+        "row": {
+          "type": "integer"
+        },
+        "col": {
+          "type": "integer"
+        },
+        "heading": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "heading_label": {
+          "type": "string",
+          "enum": [
+            "N",
+            "E",
+            "S",
+            "W"
+          ]
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "theta": {
+          "type": "number"
+        },
+        "inside_maze": {
+          "type": "boolean"
+        }
+      }
+    },
+    "maze": {
+      "type": "object",
+      "required": [
+        "rows",
+        "cols",
+        "cell_size_m"
+      ],
+      "properties": {
+        "rows": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cell_size_m": {
+          "type": "number"
+        }
+      }
+    },
+    "scan": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "coverage_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "frontier_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reachable_cells": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "surveyed_cells": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "known_edges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wall_edges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unreachable_cells": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unreachable_edges": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "coverage_pct",
+        "frontier_count",
+        "reachable_cells",
+        "surveyed_cells",
+        "known_edges",
+        "wall_edges",
+        "unreachable_cells",
+        "unreachable_edges",
+        "reason"
+      ]
+    },
+    "scan_path": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "required": [
+          "row",
+          "col"
+        ],
+        "properties": {
+          "row": {
+            "type": "integer"
+          },
+          "col": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

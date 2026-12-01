@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ControlLease",
+  "type": ["object", "null"],
+  "properties": {
+    "client_id": { "type": "string" },
+    "acquired_at_ms": { "type": "integer" },
+    "expires_at_ms": { "type": "integer" },
+    "active": { "type": "boolean" }
+  }
+}

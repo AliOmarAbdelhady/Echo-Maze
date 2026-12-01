@@ -1,0 +1,337 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege by default; jobs widen it only where needed.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_COLOR: "1"
+  PYTHON_VERSION: "3.12"
+  PLATFORMIO_VERSION: "6.2.0"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Decide which areas changed (pull requests only; pushes to main run everything)
+  # ---------------------------------------------------------------------------
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      js: ${{ steps.filter.outputs.js }}
+      firmware: ${{ steps.filter.outputs.firmware }}
+      ros: ${{ steps.filter.outputs.ros }}
+      protocol: ${{ steps.filter.outputs.protocol }}
+      hardware: ${{ steps.filter.outputs.hardware }}
+      docker: ${{ steps.filter.outputs.docker }}
+      ci: ${{ steps.filter.outputs.ci }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            js:
+              - 'apps/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - '.nvmrc'
+            firmware:
+              - 'firmware_esp32/**'
+              - 'protocol/**'
+            ros:
+              - 'ros2_ws/**'
+              - 'protocol/**'
+              - 'tests/**'
+              - 'ml/**'
+              - 'tools/gen_maze_world.py'
+              - 'docker/setup_ros2.sh'
+            protocol:
+              - 'protocol/**'
+            hardware:
+              - 'hardware/**'
+              - 'tools/**'
+              - 'firmware_esp32/include/pins.h'
+            docker:
+              - 'docker/**'
+            ci:
+              - '.github/**'
+
+  # ---------------------------------------------------------------------------
+  lint:
+    name: Lint (workflows, shell)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - name: shellcheck
+        run: shellcheck --version && shellcheck -S warning scripts/*.sh scripts/mac/echomaze docker/*.sh tests/*.sh
+
+  # ---------------------------------------------------------------------------
+  js:
+    name: Web, mobile & TS packages
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.js == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (version from package.json "packageManager")
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Build TS packages
+        run: pnpm -r --filter "./packages/**" run build
+      - name: Test TS packages
+        run: pnpm -r --filter "./packages/**" run test
+      - name: Web unit tests
+        run: node --test apps/web/src/*.test.mjs
+      - name: Web typecheck + production build
+        run: pnpm --filter @rc-car/web run build
+      - name: Mobile typecheck
+        run: pnpm --filter @rc-car/mobile run typecheck
+      - name: Mobile tests
+        run: pnpm --filter @rc-car/mobile run test --ci
+      - name: Upload web bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-dist
+          path: apps/web/dist
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  protocol:
+    name: Wire protocol (Python codec + golden vectors)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.protocol == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: python -m pip install "pytest>=8"
+      - run: python -m pytest protocol -q -p no:cacheprovider
+
+  # ---------------------------------------------------------------------------
+  firmware:
+    name: Firmware (unit tests, native_sim, ESP32 build)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.firmware == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: firmware_esp32
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Cache PlatformIO toolchains
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ env.PLATFORMIO_VERSION }}-${{ hashFiles('firmware_esp32/platformio.ini') }}
+      - name: Install PlatformIO
+        run: python -m pip install "platformio==${PLATFORMIO_VERSION}" "pytest>=8"
+      - name: Unit tests (Unity, host)
+        run: pio test -e native
+      - name: Build native_sim (firmware for the simulator)
+        run: pio run -e native_sim
+      - name: Black-box tests against native_sim
+        run: python -m pytest test -q -p no:cacheprovider
+      - name: Build ESP32 image
+        run: |
+          cp include/secrets.h.example include/secrets.h
+          pio run -e esp32dev
+      - name: Upload ESP32 firmware
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: esp32dev-firmware
+          path: |
+            firmware_esp32/.pio/build/esp32dev/firmware.bin
+            firmware_esp32/.pio/build/esp32dev/firmware.elf
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  ros:
+    name: ROS 2 (${{ matrix.suite }})
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.ros == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: ros:jazzy-ros-base
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [bridge, brain, ui_bridge, sim, integration]
+    env:
+      ROS_DOMAIN_ID: "77"
+      RMW_IMPLEMENTATION: rmw_cyclonedds_cpp
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ros-jazzy-rmw-cyclonedds-cpp python3-numpy python3-pip python-is-python3 \
+            iproute2 psmisc procps curl
+      - name: Python dependencies (same set as docker/Dockerfile)
+        run: |
+          pip3 install --break-system-packages --ignore-installed \
+            "pytest>=8.0" "pytest-asyncio>=0.23" "pytest-rerunfailures>=14" "fastapi>=0.110" "uvicorn>=0.29" \
+            "pydantic>=2.6" "httpx>=0.27" "jsonschema>=4.20" "requests>=2.31" "websockets>=13"
+      - name: colcon build
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          cd ros2_ws
+          colcon build --symlink-install --event-handlers console_direct- \
+            --packages-select echomaze_interfaces echomaze_bridge echomaze_brain echomaze_ui_bridge echomaze_sim
+          mkdir -p ../environments && cp ../docker/setup_ros2.sh ../environments/setup_ros2.sh
+      - name: Test ${{ matrix.suite }}
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          source environments/setup_ros2.sh
+          # Timing-sensitive ROS tests get one retry on shared CI runners; real failures still fail.
+          PYTEST=(python3 -m pytest -q -p no:cacheprovider --reruns 1 --reruns-delay 2 -o junit_family=xunit2)
+          case "$SUITE" in
+            bridge)    (cd ros2_ws/src/echomaze_bridge && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;
+            brain)     (cd ros2_ws/src/echomaze_brain && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;
+            ui_bridge) (cd ros2_ws/src/echomaze_ui_bridge && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;
+            sim)       (cd ros2_ws/src/echomaze_sim && "${PYTEST[@]}" test --junitxml="$GITHUB_WORKSPACE/junit-$SUITE.xml") ;;
+            integration)
+              PYTHONPATH="$PWD/ros2_ws/src/echomaze_brain:$PYTHONPATH" "${PYTEST[@]}" tests/scenarios --junitxml=junit-scenarios.xml
+              ECHOMAZE_CONTRACT_MODE=fake-ros "${PYTEST[@]}" tests/contract --junitxml=junit-contract.xml
+              ;;
+          esac
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-ros-${{ matrix.suite }}
+          path: junit-*.xml
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
+  hardware:
+    name: Hardware contract (wiring rules, generated files)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.hardware == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: python -m pip install "pytest>=8"
+      - name: Electrical rule check
+        run: python tools/check_wiring.py hardware/wiring.json
+      - name: Generated files are up to date (pins.h, wiring-guide.html)
+        run: |
+          python tools/gen_pins.py
+          python tools/build_wiring_guide.py
+          git diff --exit-code -- firmware_esp32/include/pins.h hardware/wiring-guide.html
+      - name: Tool tests
+        run: python -m pytest tools/tests -q -p no:cacheprovider
+
+  # ---------------------------------------------------------------------------
+  docker:
+    name: Dev image build
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build docker/Dockerfile
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker
+          file: docker/Dockerfile
+          tags: echomaze-dev:ci
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test the image
+        run: |
+          docker run --rm echomaze-dev:ci bash -c '
+            source /opt/ros/jazzy/setup.bash &&
+            gz sim --versions &&
+            ros2 pkg prefix ros_gz_bridge &&
+            python3 -c "import fastapi, uvicorn, pydantic, websockets, numpy, httpx; print(\"python deps OK\")" &&
+            pio --version'
+
+  # ---------------------------------------------------------------------------
+  # Single required check for branch protection.
+  ci-ok:
+    name: CI passed
+    if: always()
+    needs: [lint, js, protocol, firmware, ros, hardware, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All required jobs succeeded or were skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) echo "::error::a required job ended with '$r'"; exit 1 ;; esac
+          done

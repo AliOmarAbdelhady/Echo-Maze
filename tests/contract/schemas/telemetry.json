@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TelemetryData",
+  "type": "object",
+  "required": [
+    "ms",
+    "ack",
+    "state",
+    "ticks_l",
+    "ticks_r",
+    "range_mm",
+    "valid",
+    "fault",
+    "pwm_l",
+    "pwm_r",
+    "x",
+    "y",
+    "theta",
+    "battery_mv"
+  ],
+  "properties": {
+    "ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ack": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "DISARMED",
+        "ARMED",
+        "FAULT",
+        "FAULT_LINK",
+        "FAULT_SENSOR",
+        "FAULT_ESTOP"
+      ]
+    },
+    "ticks_l": {
+      "type": "integer"
+    },
+    "ticks_r": {
+      "type": "integer"
+    },
+    "range_mm": {
+      "type": "integer"
+    },
+    "valid": {
+      "type": "boolean"
+    },
+    "fault": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pwm_l": {
+      "type": "integer"
+    },
+    "pwm_r": {
+      "type": "integer"
+    },
+    "x": {
+      "type": "number"
+    },
+    "y": {
+      "type": "number"
+    },
+    "theta": {
+      "type": "number"
+    },
+    "battery_mv": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "battery_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "wheel_slip": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

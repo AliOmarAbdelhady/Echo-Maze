@@ -1,0 +1,118 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="echomaze_robot">
+  <!-- EchoMaze 4WD Robot URDF/Xacro Model -->
+  <!-- Checked against hardware/wiring.json and hardware/MAZE.md -->
+  <!-- 15cm x 25cm chassis, 65mm TT wheels, 3x HC-SR04 ultrasonic sensors, MPU-6050 IMU -->
+
+  <xacro:property name="chassis_length" value="0.25" />
+  <xacro:property name="chassis_width"  value="0.15" />
+  <xacro:property name="chassis_height" value="0.06" />
+  <xacro:property name="chassis_mass"   value="0.85" />
+
+  <xacro:property name="wheel_radius"   value="0.0325" />
+  <xacro:property name="wheel_width"    value="0.025" />
+  <xacro:property name="wheel_mass"     value="0.04" />
+  <xacro:property name="wheelbase"      value="0.15" />
+  <xacro:property name="track_width"    value="0.15" />
+
+  <!-- Base footprint projection on ground -->
+  <link name="base_footprint"/>
+
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 0.05" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Chassis Base Link -->
+  <link name="base_link">
+    <inertial>
+      <mass value="${chassis_mass}"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <inertia ixx="0.00185" ixy="0" ixz="0" iyy="0.00468" iyz="0" izz="0.00602"/>
+    </inertial>
+    <collision>
+      <geometry>
+        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
+      </geometry>
+    </collision>
+    <visual>
+      <geometry>
+        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
+      </geometry>
+      <material name="blue">
+        <color rgba="0.15 0.35 0.85 1.0"/>
+      </material>
+    </visual>
+  </link>
+
+  <!-- Macro for Wheel -->
+  <xacro:macro name="wheel" params="name x y">
+    <link name="${name}">
+      <inertial>
+        <mass value="${wheel_mass}"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <inertia ixx="0.000013" ixy="0" ixz="0" iyy="0.000013" iyz="0" izz="0.000021"/>
+      </inertial>
+      <collision>
+        <geometry>
+          <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+        </geometry>
+      </collision>
+      <visual>
+        <geometry>
+          <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+        </geometry>
+        <material name="yellow">
+          <color rgba="0.9 0.8 0.1 1.0"/>
+        </material>
+      </visual>
+    </link>
+
+    <joint name="${name}_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${name}"/>
+      <origin xyz="${x} ${y} -0.0175" rpy="-1.570796 0 0"/>
+      <axis xyz="0 0 1"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:wheel name="left_front_wheel"  x="${wheelbase/2}"  y="${track_width/2}"/>
+  <xacro:wheel name="left_rear_wheel"   x="-${wheelbase/2}" y="${track_width/2}"/>
+  <xacro:wheel name="right_front_wheel" x="${wheelbase/2}"  y="-${track_width/2}"/>
+  <xacro:wheel name="right_rear_wheel"  x="-${wheelbase/2}" y="-${track_width/2}"/>
+
+  <!-- IMU Sensor Link -->
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0 0 0.02" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Sonar Sensors Links (Mounted at 8-10cm elevation per MAZE.md) -->
+  <!-- Front Sonar -->
+  <link name="front_sonar_link"/>
+  <joint name="front_sonar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="front_sonar_link"/>
+    <origin xyz="${chassis_length/2} 0 0.04" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Left Sonar -->
+  <link name="left_sonar_link"/>
+  <joint name="left_sonar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="left_sonar_link"/>
+    <origin xyz="0 ${chassis_width/2} 0.04" rpy="0 0 1.570796"/>
+  </joint>
+
+  <!-- Right Sonar -->
+  <link name="right_sonar_link"/>
+  <joint name="right_sonar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="right_sonar_link"/>
+    <origin xyz="0 -${chassis_width/2} 0.04" rpy="0 0 -1.570796"/>
+  </joint>
+
+</robot>

@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GatewayStatus",
+  "type": "object",
+  "required": ["source", "port", "baud_rate", "connected", "armed", "maze_active", "telemetry_rate_hz"],
+  "properties": {
+    "source": { "type": "string", "enum": ["SIMULATION", "REAL_HARDWARE"] },
+    "port": { "type": "string" },
+    "baud_rate": { "type": "integer" },
+    "connected": { "type": "boolean" },
+    "armed": { "type": "boolean" },
+    "maze_active": { "type": "boolean" },
+    "telemetry_rate_hz": { "type": "number" }
+  },
+  "additionalProperties": true
+}

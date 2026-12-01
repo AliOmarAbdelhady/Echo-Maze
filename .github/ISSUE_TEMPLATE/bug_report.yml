@@ -1,0 +1,37 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Firmware, ROS brain / bridge, Gateway API, Simulation, Web app, Mobile app, Hardware / wiring, Tooling / CI]
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Where did it happen?
+      options: [Simulation, Real car, Both, Not robot-related]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the exact command (maze size/seed/exit flags) and mode (MANUAL / A_TO_B / SCAN / ESCAPE).
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: From logs/*.log (simulation) or logs/car/*.log (real car). Remove anything private.
+      render: text

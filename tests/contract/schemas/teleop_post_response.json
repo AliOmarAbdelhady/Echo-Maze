@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TeleopPostResponse",
+  "type": "object",
+  "required": ["status"],
+  "properties": {
+    "status": { "type": "string" },
+    "pwm_l": { "type": "integer" },
+    "pwm_r": { "type": "integer" },
+    "applied": {
+      "type": "object",
+      "properties": {
+        "pwm_left": { "type": "integer" },
+        "pwm_right": { "type": "integer" }
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MazeStateUpdate",
+  "type": "object",
+  "required": ["algorithm", "state", "turns_count", "net_turn_degrees", "explored_percent"],
+  "properties": {
+    "algorithm": { "type": "string" },
+    "state": { "type": "string" },
+    "turns_count": { "type": "integer" },
+    "net_turn_degrees": { "type": "integer" },
+    "explored_percent": { "type": "number" },
+    "planned_path": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["x", "y"],
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" }
+        }
+      }
+    },
+    "heatmap_max": { "type": ["number", "null"] }
+  },
+  "additionalProperties": true
+}

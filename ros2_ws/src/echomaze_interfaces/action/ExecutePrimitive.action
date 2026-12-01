@@ -1,0 +1,12 @@
+uint16 request_id
+uint8 primitive_type
+uint8 param
+---
+bool success
+uint16 request_id
+uint8 primitive_type
+int32 ticks_traveled
+uint8 reason
+---
+int32 current_ticks
+float32 progress

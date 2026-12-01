@@ -1,0 +1,15 @@
+{
+  "name": "@rc-car/assistant-core",
+  "version": "1.0.0",
+  "main": "./dist/parseIntent.js",
+  "types": "./dist/parseIntent.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test dist/"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^5.8.2"
+  },
+  "type": "module"
+}

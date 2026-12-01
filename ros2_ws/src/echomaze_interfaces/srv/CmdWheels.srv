@@ -1,0 +1,6 @@
+int16 left
+int16 right
+uint16 ttl_ms
+---
+bool success
+string message
