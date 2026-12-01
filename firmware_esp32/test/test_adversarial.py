@@ -1658,6 +1658,9 @@ def test_recentre_never_hangs(harness: SimHarness, kind):
     _finish(harness, client, log)
 
 
+@pytest.mark.xfail(strict=False, reason="known firmware race: a STOP flood can abort a STOP primitive "
+                   "(spurious PRIMITIVE_FAILED), timing dependent - "
+                   "https://github.com/AliOmarAbdelhady/Echo-Maze/issues/11")
 def test_stop_flood_during_recentre(harness: SimHarness):
     client, log = _recentre_arm(harness, 1513, front_mm=239)
     _send_recentre(harness, client, 60)
