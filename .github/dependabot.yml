@@ -33,10 +33,3 @@ updates:
       interval: weekly
     commit-message:
       prefix: "docker"
-
-  - package-ecosystem: pip
-    directory: /ml
-    schedule:
-      interval: monthly
-    commit-message:
-      prefix: "ml"
