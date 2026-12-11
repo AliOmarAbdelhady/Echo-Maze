@@ -39,7 +39,7 @@ describe('useRobot hook and helpers', () => {
       expect(result.current.host).toBe(DEFAULT_HOST);
       expect(result.current.connected).toBe(false);
       expect(result.current.telemetry.state).toBe('DISARMED');
-      expect(result.current.friendlyStatus.headline).toBe('Place Robot');
+      expect(result.current.friendlyStatus.headline).toBe('Place the car');
       expect(result.current.friendlyStatus.severity).toBe('info');
     });
 
@@ -67,7 +67,7 @@ describe('useRobot hook and helpers', () => {
         inside: true,
       });
       // After placement, friendlyStatus transitions to "Arm Motors"
-      expect(result.current.friendlyStatus.headline).toBe('Arm Motors');
+      expect(result.current.friendlyStatus.headline).toBe('Ready');
     });
 
     it('handles emergencyStop dispatch', async () => {
@@ -109,36 +109,64 @@ describe('useRobot hook and helpers', () => {
       expect(result.current.poseKnown).toBe(true);
     });
 
-    it('sets autonomyError to exact refusal message when autonomy start is rejected', async () => {
-      const refusal =
-        'position unknown after manual driving: the sonar signature does not pin one cell (dead-reckon 400 mm/0 deg from (0,0) leaves 3 candidate cells). Place the robot (DISARM -> PLACE ROBOT -> ARM), or in the simulation use "Use simulator position" in the Recover panel';
-
+    it('Escape while DISARMED goes to the gateway, which arms the car itself (no ARM button, 2026-12-09)', async () => {
+      const refusal = 'The car did not arm (state FAULT_SENSOR). Check that it is switched on and connected.';
       const mockFetch = (jest.fn() as any).mockResolvedValue({
         ok: false,
-        status: 400,
+        status: 504,
         json: async () => ({ detail: refusal }),
       } as Response);
 
       const { result } = renderHook(() => useRobot({ fetchFn: mockFetch }));
+      expect(result.current.telemetry.state).toBe('DISARMED');
 
       await act(async () => {
         await result.current.escape();
       });
 
+      const urls = mockFetch.mock.calls.map(([u]: [string]) => String(u));
+      expect(urls.some((u: string) => u.endsWith('/api/autonomy/start'))).toBe(true);
+      expect(urls.some((u: string) => u.endsWith('/api/arm'))).toBe(false);
       expect(result.current.autonomyError).toBe(refusal);
     });
-    it('refuses scanStart when robot is not ARMED', async () => {
-      const mockFetch = jest.fn();
-      const { result } = renderHook(() => useRobot({ fetchFn: mockFetch as any }));
 
-      expect(result.current.telemetry.state).toBe('DISARMED');
+    it('scanStart while DISARMED posts SCAN without a client-side ARM gate', async () => {
+      const mockFetch = (jest.fn() as any).mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ mode: 'SCAN', stage: 'SCANNING' }),
+      } as Response);
+      const { result } = renderHook(() => useRobot({ fetchFn: mockFetch }));
 
       await act(async () => {
         await result.current.scanStart();
       });
 
-      expect(result.current.autonomyError).toBe('ARM motors first before starting Scan mode.');
-      expect(mockFetch).not.toHaveBeenCalled();
+      const start = mockFetch.mock.calls.find(([u]: [string]) => String(u).endsWith('/api/autonomy/start'));
+      expect(start).toBeTruthy();
+      expect(JSON.parse(start[1].body)).toEqual({ mode: 'SCAN' });
+      expect(result.current.autonomyError).toBe('');
+    });
+
+    it('saveMaze posts the owner maze and updates the grid size', async () => {
+      const mockFetch = (jest.fn() as any).mockImplementation(async (url: string, init?: any) => ({
+        ok: true,
+        status: 200,
+        json: async () => (String(url).endsWith('/api/maze/config') && init?.method === 'POST'
+          ? { status: 'OK', rows: 6, cols: 5, inner_mm: 400, wall_mm: 12, pitch_mm: 412 }
+          : {}),
+      }));
+      const { result } = renderHook(() => useRobot({ fetchFn: mockFetch }));
+      let res: any;
+      await act(async () => {
+        res = await result.current.saveMaze({ rows: 6, cols: 5, inner_mm: 400, wall_mm: 12 });
+      });
+      const post = mockFetch.mock.calls.find(([u, i]: [string, any]) => String(u).endsWith('/api/maze/config') && i?.method === 'POST');
+      expect(JSON.parse(post[1].body)).toEqual({ rows: 6, cols: 5, inner_mm: 400, wall_mm: 12 });
+      expect(res).toEqual({ success: true, message: 'Maze saved: 6 x 5, cell 412 mm' });
+      expect(result.current.mazeDims.rows).toBe(6);
+      expect(result.current.mazeDims.cols).toBe(5);
+      expect(result.current.mazeConfig.inner_mm).toBe(400);
     });
 
     it('executes scanStart when ARMED and updates autonomy state', async () => {

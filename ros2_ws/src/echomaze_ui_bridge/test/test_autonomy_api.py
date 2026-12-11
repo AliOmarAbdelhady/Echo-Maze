@@ -82,10 +82,11 @@ def test_brain_rejection_surfaces_message(client):
     assert r.status_code == 400 and "outside 2x2" in r.json()["detail"]
 
 
-def test_not_armed_is_409(client):
+def test_not_armed_without_a_car_link_is_503(client):
+    """Start arms the car itself (owner decision 2026-12-09); with no bridge it cannot, and says so."""
     state.armed = False
     r = client.post("/api/autonomy/start", json={"mode": "ESCAPE"})
-    assert r.status_code == 409
+    assert r.status_code == 503 and "not connected" in r.json()["detail"]
 
 
 def test_start_stops_wheels_and_manual_hands_back(client):

@@ -1,4 +1,5 @@
 #include "esp32_battery.h"
+#include "robot_config.h"
 
 namespace echomaze {
 namespace esp32 {
@@ -19,9 +20,18 @@ void Esp32Battery::begin() {
 
     calibrated_ = (valType != ESP_ADC_CAL_VAL_NOT_SUPPORTED);
     Serial.printf("[Battery] ADC Characterization status: %d (calibrated=%d)\n", valType, calibrated_);
+#ifdef ECHOMAZE_BENCH_NO_BATTERY_SENSE
+    Serial.println("[Battery] WARNING: bench build, battery sense DISABLED - cut-off inactive, watch the pack yourself");
+#endif
 }
 
 uint16_t Esp32Battery::getBatteryMv() {
+#ifdef ECHOMAZE_BENCH_NO_BATTERY_SENSE
+    // Operator-requested (2026-12-03, flag set in env:esp32dev) for a car without the
+    // 100k/33k divider: SVN floats, so report the nominal pack voltage instead.
+    // NEVER use this build unattended; the 7.0 V cut-off cannot trip.
+    return config::REF_BATTERY_MV;
+#endif
     uint32_t rawSum = 0;
     const int numSamples = 16;
     for (int i = 0; i < numSamples; ++i) {

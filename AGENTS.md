@@ -12,9 +12,18 @@ The human-facing overview is [`README.md`](README.md); this file is the operatio
    technical references. Blog posts and forum answers alone are not enough. Cite the URLs in your PR
    description or report, and in code comments where a constant or workaround depends on them. If two
    trusted sources disagree, say so and choose the safer option.
-2. **Safety invariants are not negotiable.** Nothing may auto-arm the robot. ARM only comes from an explicit
-   operator action. E-STOP must stay latched until DISARM → ARM. Do not weaken the firmware watchdog (200 ms),
-   battery cut-off (7.0 V) or the manual obstacle gate without a documented, reviewed reason.
+2. **Safety invariants are not negotiable.** ARM only comes from an operator action or from the one automatic
+   case below. E-STOP must stay latched until DISARM → ARM and is never cleared automatically. Do not weaken the
+   firmware watchdog (200 ms), battery cut-off (7.0 V) or the manual obstacle gate without a documented, reviewed
+   reason.
+   *Owner decision 2026-12-09 (amends "nothing may auto-arm"): the car is always armed.* There is no ARM or
+   DISARM for the owner anywhere (apps, assistant, status texts). The bridge (`always_armed`, default true) sends
+   ARM whenever the firmware reports DISARMED (boot) or FAULT_LINK (200 ms link watchdog); it never clears
+   FAULT_ESTOP or a sensor fault. A mission tap or "Place the car" is the operator action that clears an E-STOP
+   (DISARM→ARM through the gateway). "Place the car" stops any run and never disarms: the brain maps the new
+   facing through the gyro's present cardinal. After a **link loss** during a mission (not an E-STOP), the brain
+   (`auto_resume`) continues the mission from its saved pose by itself. An E-STOP cancels any pending resume.
+   `/api/arm` and `/api/disarm` remain only as internal plumbing for tests and tools.
 3. **Never test against a live stack you did not start.** The simulation/car stack owns ROS domain 42 and ports
    5000/tcp, 6000-6001/udp, 8080/tcp, 5173/tcp. Offline test suites must use another `ROS_DOMAIN_ID` (77/78)
    and hermetic ports (for example `ECHOMAZE_CONTRACT_MODE=fake-ros`).
@@ -41,16 +50,15 @@ Gazebo ─ros_gz_bridge─► echomaze_sim/sim_adapter ──UDP :6000/:6001─�
 |---|---|---|
 | `firmware_esp32/` | Car firmware. `src/main.cpp` (car), `src/main_sim.cpp` (host build), `lib/core` (state machine, primitives, wall classifier), `lib/proto` (codec), `lib/sim` (UDP HAL), `include/robot_config.h` (all tunables) | C++17, PlatformIO envs `esp32dev`, `native_sim`, `native` |
 | `firmware_esp32/include/pins.h` | **Generated** from `hardware/wiring.json` by `tools/gen_pins.py`. Never edit by hand. | |
-| `protocol/` | Wire protocol v2.2 spec (`PROTOCOL.md`), Python codec `echomaze_proto`, golden `vectors.json` (mirrored in `firmware_esp32/test/test_vectors.h`) | Python ≥ 3.9 |
+| `protocol/` | Wire protocol v2.4 spec (`PROTOCOL.md`), Python codec `echomaze_proto`, golden `vectors.json` (mirrored in `firmware_esp32/test/test_vectors.h`) | Python ≥ 3.9 |
 | `ros2_ws/src/echomaze_interfaces` | msgs / srvs / `ExecutePrimitive` action | ament_cmake |
 | `ros2_ws/src/echomaze_bridge` | ROS ⇄ firmware TCP client: `/imu`, `/range/*`, `/robot_state`, `/cell_obs`, `/arm`, `/estop`, `/execute_primitive` | rclpy |
-| `ros2_ws/src/echomaze_brain` | Autonomy. `core/` is pure Python (no ROS): `maze_map`, `navigator`, `scan_explorer`, `markov_localizer`, `front_check`, ML shadows. `brain_node.py` wires it to ROS. | rclpy |
+| `ros2_ws/src/echomaze_brain` | Autonomy. `core/` is pure Python (no ROS): `maze_map`, `navigator`, `scan_explorer`, `markov_localizer`, `front_check`, `range_kalman`. `brain_node.py` wires it to ROS. | rclpy |
 | `ros2_ws/src/echomaze_ui_bridge` | FastAPI REST + WebSocket gateway on :8080 and the "Echo" assistant | FastAPI, uvicorn |
 | `ros2_ws/src/echomaze_sim` | Gazebo worlds, robot model, `sim_adapter` (HC-SR04 timing + fault model), `sim_truth_relay` | rclpy, Gazebo Harmonic |
 | `apps/web` | Cockpit. Gateway URL: `?gateway=` → `VITE_GATEWAY_URL` → `http://<page-host>:8080` | React 19, Vite 6, Three.js |
 | `apps/mobile` | Expo app. Gateway host field (default `echomaze.local`, `:8080` appended) | Expo SDK 58 |
 | `packages/*` | `shared-types`, `assistant-core`, `wow-core`, `protocol-codec` — build to `dist/`, tests run on `dist/` | TypeScript, `node --test` |
-| `ml/` | Offline training (`ml/requirements.txt`); exported JSON models loaded by the brain | numpy, LightGBM |
 | `hardware/` | `wiring.json` (source of truth), WIRING/BOM/MAZE/BRINGUP docs, generated `wiring-guide.html` | |
 | `tools/` | `gen_maze_world.py` (maze SDF + ground-truth JSON), `gen_pins.py`, `check_wiring.py`, `raw_drive.py` | Python |
 | `tests/` | `contract/` (gateway API), `e2e/` (full stack), `scenarios/` (brain on synthetic mazes) | pytest |
@@ -115,8 +123,20 @@ ground truth in `logs/maze/*.json`.
   (`src/logic/api.ts`) and `tests/contract` in step. `/ws/teleop` and `/ws/maze` are HTTP POST endpoints.
 - **Headings:** firmware reports ARM-relative CCW heading k; the brain converts with
   `maze_heading = (start_heading - k) mod 4` (see `echomaze_brain/REALIGN.md`).
-- **Geometry:** cell interior 350 mm, pitch 365 mm (`hardware/MAZE.md`, `robot_config.h`, brain params).
-- **Status mapping** is duplicated in `apps/web/src/statusMapping.ts` and `apps/mobile/src/logic/statusMapping.ts`.
+- **Sensor roles:** the three HC-SR04 ultrasonics position the car: distance travelled (front ruler), centring
+  (side walls), wall maps, Markov re-localisation and the final say on heading. The MPU-6050 gyro only executes
+  and measures rotations (90/180 turns, straight-line heading hold). When its cardinal disagrees with the belief,
+  the ranges decide (`core/heading_check.py`). The accelerometer is telemetry only and is never integrated.
+- **Geometry:** the reference maze is 350 mm inside, 365 mm pitch (`hardware/MAZE.md`, `robot_config.h`). The
+  owner sets rows, columns, cell inside and wall thickness in the apps → `POST /api/maze/config` → brain
+  `/brain/configure` (`core/geometry.py` rescales every distance rule; limits 2-16 cells, 300-600 mm inside,
+  3-50 mm wall) → latched `/maze/geometry` → bridge → firmware `SET_GEOMETRY` (protocol v2.3,
+  `lib/core/cell_geometry.h`). Keep the limits identical in `geometry.py`, `cell_geometry.h` and both apps'
+  `setupLogic.ts`.
+- **Saved state:** with `state_file` set (car stack: `logs/state/brain_state.json`), the brain saves the maze and
+  the last pose atomically and restores them on restart; they win over the launch size/start arguments.
+- **Status mapping** is duplicated in `apps/web/src/statusMapping.ts` and `apps/mobile/src/logic/statusMapping.ts`
+  (including the `RECONNECTING` stage).
 
 ## 6. Conventions
 

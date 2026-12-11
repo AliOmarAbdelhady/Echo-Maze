@@ -23,10 +23,12 @@ async def test_realign_while_disarmed_places_robot(client: httpx.AsyncClient, di
 
 
 @pytest.mark.asyncio
-async def test_realign_is_refused_while_armed(client: httpx.AsyncClient, arm_and_wait):
+async def test_realign_while_armed_keeps_the_car_armed(client: httpx.AsyncClient, arm_and_wait):
+    """Owner decision 2026-12-09: the car is always armed. Placing an ARMED car never disarms it."""
     await arm_and_wait(client)
     r = await client.post("/api/brain/realign", json=BODY)
-    assert r.status_code == 409 and "DISARM" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    assert (await client.get("/api/status")).json()["armed"] is True
 
 
 @pytest.mark.asyncio

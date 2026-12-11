@@ -27,8 +27,10 @@ twin**, so every behaviour can be developed and regression-tested in simulation 
 
 - **Four operating modes** — `MANUAL` (keyboard / D-pad / phone tilt), `A → B` (drive to any cell), `SCAN`
   (map the whole maze without leaving it) and `ESCAPE` (find the perimeter exit and drive out).
-- **Safety first, end to end** — explicit ARM/DISARM, latched E-STOP, a 200 ms link watchdog in firmware,
-  battery cut-off, a speed-scaled obstacle gate for manual driving, and *no auto-arm anywhere*.
+- **Safety first, end to end** — latched E-STOP, a 200 ms link watchdog in firmware and motor-command leases.
+  The car is always armed: the bridge re-arms it after boot or a link fault, never after an E-STOP, and the brain
+  resumes an interrupted mission from its saved pose. The firmware also has a 7.0 V battery cut-off and a manual
+  obstacle gate; both are switched off in the current real-car build at the owner's request.
 - **Honest localisation** — every forward move is checked against the front ruler; a discrete Markov
   localiser re-anchors the pose and refuses fixes that contradict confirmed walls.
 - **Firmware-in-the-loop simulation** — the real ESP32 control code runs as a native binary (`native_sim`)
@@ -72,13 +74,12 @@ flowchart LR
 | Layer | Path | Tech |
 |---|---|---|
 | Firmware | [`firmware_esp32/`](firmware_esp32/) | C++17, Arduino-ESP32 3.x on FreeRTOS (100 Hz control on core 1, 50 Hz telemetry on core 0), PlatformIO; Unity tests |
-| Wire protocol | [`protocol/`](protocol/) | Protocol v2.2: COBS framing, CRC16-CCITT, 15 message types, golden vectors ([spec](protocol/PROTOCOL.md)) |
+| Wire protocol | [`protocol/`](protocol/) | Protocol v2.4: COBS framing, CRC16-CCITT, 17 message types, golden vectors ([spec](protocol/PROTOCOL.md)) |
 | Robot brain | [`ros2_ws/src/`](ros2_ws/src/) | ROS 2 Jazzy, Python 3.12, CycloneDDS; `echomaze_{interfaces,bridge,brain,ui_bridge,sim}` |
 | Simulation | [`ros2_ws/src/echomaze_sim/`](ros2_ws/src/echomaze_sim/) | Gazebo Harmonic, `ros_gz_bridge`, HC-SR04 timing/fault model, procedural mazes ([`tools/gen_maze_world.py`](tools/gen_maze_world.py)) |
 | Web cockpit | [`apps/web/`](apps/web/) | React 19, Vite 6, Three.js, Web Speech API |
 | Mobile app | [`apps/mobile/`](apps/mobile/) | Expo SDK 58, React Native |
 | Shared TS | [`packages/`](packages/) | `shared-types`, `assistant-core` (EN/AR intent parser), `wow-core` (3D mesh, echo sound, anomaly sentinel), `protocol-codec` |
-| ML | [`ml/`](ml/) | Offline-trained acoustic wall model and maze-completion prior, exported to JSON and evaluated in pure Python |
 | Hardware | [`hardware/`](hardware/) | Wiring contract (`wiring.json` → `pins.h`), BOM, maze spec, staged bring-up, visual wiring guide |
 | Dev environment | [`docker/`](docker/), [`scripts/`](scripts/) | One container for the whole Linux side; launchers for simulation and the real car |
 
@@ -98,7 +99,6 @@ flowchart LR
 │   ├── echomaze_brain/      # autonomy (core/ is pure Python, no ROS)
 │   ├── echomaze_ui_bridge/  # HTTP/WebSocket gateway + "Echo" assistant
 │   └── echomaze_sim/        # Gazebo worlds, robot model, sim adapter
-├── ml/                      # model training/evaluation + exported models
 ├── hardware/                # wiring contract, BOM, maze spec, bring-up, wiring guide
 ├── tools/                   # maze generator, pin generator, wiring checker
 ├── tests/                   # cross-package suites: contract, e2e, scenarios
@@ -126,7 +126,7 @@ scripts/mac/echomaze setup          # Docker VM, dev image, colcon build, native
 scripts/mac/echomaze up --gui       # simulation + web cockpit + Gazebo GUI in the browser
 ```
 
-Then open **http://127.0.0.1:5173/** → *Place robot* → *Arm motors* → pick a mode. The Gazebo view is at
+Then open **http://127.0.0.1:5173/** → set the maze size → *Place the car* → pick a mission. The Gazebo view is at
 http://127.0.0.1:6080/vnc.html. Stop everything with `scripts/mac/echomaze down`.
 Details: [`docs/MAC-SETUP.md`](docs/MAC-SETUP.md).
 
@@ -162,13 +162,14 @@ scripts/mac/echomaze up --lan                                # reachable from ph
 3. **Flash** with the battery **unplugged**: `scripts/mac/echomaze flash` (or `cd firmware_esp32 && uv run --with platformio pio run -e esp32dev -t upload`).
 4. **Start the laptop side:**
    `scripts/mac/echomaze car --host echomaze.local --rows 4 --cols 4` (Linux: `scripts/car_up.sh --host <car-ip> ...` inside the container).
-5. Open the cockpit, place the robot facing maze-north, **ARM**, drive. Keep a hand on the battery switch.
+5. Open the cockpit, place the car (tap its cell and facing), then pick a mission. There is no ARM button: the
+   car is always armed. Keep a hand on the battery switch, because the battery cut-off is disabled on the car.
 
 ## Testing
 
 | Suite | Command | Where |
 |---|---|---|
-| Firmware unit tests (107) | `pio test -e native` | `firmware_esp32/` |
+| Firmware unit tests (139) | `pio test -e native` | `firmware_esp32/` |
 | Firmware black-box tests | `pio run -e native_sim && python3 -m pytest firmware_esp32/test` | container |
 | Protocol codec + golden vectors | `python3 -m pytest protocol` | any Python ≥ 3.9 |
 | ROS packages | `python3 -m pytest ros2_ws/src/<pkg>/test` (ROS sourced, `ROS_DOMAIN_ID` ≠ 42) | container |
@@ -184,7 +185,7 @@ scripts/mac/echomaze up --lan                                # reachable from ph
 
 ## Documentation
 
-- [`protocol/PROTOCOL.md`](protocol/PROTOCOL.md) — wire protocol v2.2
+- [`protocol/PROTOCOL.md`](protocol/PROTOCOL.md) — wire protocol v2.4
 - [`firmware_esp32/MOTION.md`](firmware_esp32/MOTION.md) — motion primitives and the motion model
 - [`firmware_esp32/SIM_HAL.md`](firmware_esp32/SIM_HAL.md) — the simulator ⇄ firmware UDP HAL
 - [`ros2_ws/src/echomaze_brain/REALIGN.md`](ros2_ws/src/echomaze_brain/REALIGN.md) — placing the robot and heading frames
@@ -192,6 +193,16 @@ scripts/mac/echomaze up --lan                                # reachable from ph
 - [`hardware/`](hardware/README.md) — wiring, BOM, maze, bring-up
 - [`docs/MAC-SETUP.md`](docs/MAC-SETUP.md) — macOS development environment
 - [`AGENTS.md`](AGENTS.md) — conventions for contributors and AI coding agents
+
+## Team
+
+| Member | Student ID | Role |
+|---|---|---|
+| Ali Omar | 231014824 | Software, ROS 2 and the robot brain |
+| Youssef Ibrahim | 231006132 | Mobile app |
+| Yassin Rabie | 231006624 | Hardware connections |
+| Engy Aly | 231017969 | Web app |
+| Jaidaa Magdy | 231004747 | Algorithms and logic |
 
 ## Contributing
 

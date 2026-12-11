@@ -18,6 +18,20 @@
 
 using namespace echomaze;
 
+// The digital twin has no speaker: the horn (protocol v2.4 CMD_HORN) is logged on each on/off change so it can be
+// exercised end to end through the gateway and checked in the stack log.
+class SimBuzzer : public core::IBuzzer {
+public:
+    void setOn(bool on) override {
+        if (on == on_) return;
+        on_ = on;
+        std::cout << "[EchoMaze Virtual ESP32] HORN " << (on ? "ON" : "OFF") << std::endl;
+    }
+
+private:
+    bool on_ = false;
+};
+
 static bool sendAll(int &client_fd, uint32_t &connGen, const uint8_t *data, size_t totalLen, core::StateMachine &sm, uint32_t nowMs) {
     if (client_fd < 0 || totalLen == 0) return false;
     size_t sent = 0;
@@ -86,7 +100,9 @@ int main(int argc, char **argv) {
         std::cerr << "[EchoMaze Virtual ESP32] Warning: Could not open UDP :" << udp_port << " (running standalone)" << std::endl;
     }
 
+    SimBuzzer buzzer;
     core::StateMachine sm(motor, range, imu, battery, clock);
+    sm.attachBuzzer(&buzzer);
     sm.begin(clock.millis());
 
     // TCP Server on port 5000 (Single client, replacement semantics)
@@ -195,15 +211,20 @@ int main(int argc, char **argv) {
             }
         }
 
-        // Receive simulator inputs & send motor outputs
+        // Receive simulator inputs before the control tick.
         simSocket.updateInputs(range, imu, battery, motor, clock.millis());
-        simSocket.sendOutputs(motor.getPwmL(), motor.getPwmR(), static_cast<uint8_t>((range.getFrontPriority() ? 0x01 : 0x00) | (range.getFrontOnly() ? 0x02 : 0x00)));
 
         // State machine tick @ 100 Hz
         // Re-read after frame handling: callbacks may have refreshed the
         // watchdog later than the loop-entry timestamp; using the stale value
         // here would underflow its unsigned elapsed-time calculation.
         sm.tick(clock.millis());
+
+        // Publish the post-tick command. Sending before tick leaked one stale
+        // non-zero PWM datagram after watchdog/STOP processing and consumed a
+        // full control period of the external cutoff margin.
+        simSocket.sendOutputs(motor.getPwmL(), motor.getPwmR(), static_cast<uint8_t>(
+            (range.getFrontPriority() ? 0x01 : 0x00) | (range.getFrontOnly() ? 0x02 : 0x00)));
 
         // Drain asynchronous event queue (PRIMITIVE_DONE, PRIMITIVE_FAILED, etc.)
         proto::Frame evtFrame;

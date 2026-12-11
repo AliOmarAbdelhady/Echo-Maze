@@ -21,7 +21,6 @@ export interface StatusBannerProps {
   };
   selectedCell: { row: number; col: number } | null;
   autonomyError: string;
-  onRecoverClick: () => void;
 }
 
 export const StatusBanner: React.FC<StatusBannerProps> = ({
@@ -30,7 +29,6 @@ export const StatusBanner: React.FC<StatusBannerProps> = ({
   robotCell,
   selectedCell,
   autonomyError,
-  onRecoverClick,
 }) => {
   const [showDetails, setShowDetails] = useState(false);
 
@@ -99,16 +97,7 @@ export const StatusBanner: React.FC<StatusBannerProps> = ({
         </View>
 
         <View style={styles.actionButtons}>
-          {status.requiresRecover && (
-            <TouchableOpacity
-              testID="btn-recover"
-              accessibilityLabel="Recover"
-              onPress={onRecoverClick}
-              style={styles.recoverBtn}
-            >
-              <Text style={styles.recoverBtnText}>🔄 Recover</Text>
-            </TouchableOpacity>
-          )}
+          {/* No Recover button (owner decision 2026-12-09): the car re-arms and resumes from its saved position by itself. */}
 
           <TouchableOpacity
             testID="status-details-toggle"
@@ -225,19 +214,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginTop: 4,
-  },
-  recoverBtn: {
-    minHeight: 44,
-    paddingHorizontal: 16,
-    borderRadius: theme.radius.sm,
-    backgroundColor: theme.colors.danger,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  recoverBtnText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '800',
   },
   detailsToggleBtn: {
     minHeight: 44,

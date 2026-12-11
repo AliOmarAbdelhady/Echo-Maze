@@ -610,13 +610,14 @@ def test_replay_batch4_a2_unanchored_ruler_and_tightened_margin():
     assert "204" in why2
 
 
-def test_replay_batch5_a0_exit_gap_probe_resolves_open_and_continues(make, monkeypatch):
+def test_replay_batch5_a0_exit_gap_probe_no_echo_stays_unknown(make, monkeypatch):
     """Replay Batch 5 A0 (seed 281983):
     Robot at cell (3,2) turns to face North at the maze boundary exit gap.
     Facing outside the maze into free space, sensor returns no echo: ("blind", None).
     Firmware executes post-turn bounded back-off (40 mm) and reports ticks_traveled = 40.
     Look taken after verified sensor displacement >= 30 mm with valid side echoes (L=466 mm, R=90 mm).
-    Edge (3,2,N) resolves to OPEN exit, counts as known, and scan continues to other frontiers.
+    No echo is not free-space evidence: a smooth or tilted wall can also return no echo.
+    Edge (3,2,N) therefore remains UNKNOWN and gets another bounded look.
     """
     maze = MazeMap(4, 4, known_border=False)
     # Seed (2,2,NORTH) as OPEN so (3,2) is reachable from (2,2)
@@ -651,13 +652,9 @@ def test_replay_batch5_a0_exit_gap_probe_resolves_open_and_continues(make, monke
     h._latest_obs = obs
     h._test_tick()
 
-    # Edge (3,2,NORTH) resolved to OPEN exit!
-    assert maze.get_wall_state(3, 2, Direction.NORTH) == WallState.OPEN
-    assert (3, 2, Direction.NORTH) in scan.exits()
-    assert (3, 2, Direction.NORTH) not in scan._frontiers(scan._reachable())
-
-    # Scan continues to other frontiers (does not stay stuck in REOBSERVE)
-    assert nav.last_scan_decision.outcome == ScanOutcome.MOVE
+    assert maze.get_wall_state(3, 2, Direction.NORTH) == WallState.UNKNOWN
+    assert (3, 2, Direction.NORTH) not in scan.exits()
+    assert nav.last_scan_decision.outcome == ScanOutcome.REOBSERVE
     assert h.stage == "SCANNING"
 
 
@@ -1059,9 +1056,9 @@ def test_close_front_uncertain_reobserve_livelock_parks_unresolved_within_n_tick
     # Must terminate within N ticks (at max_total_looks = 6 ticks):
     assert ticks == 6
     assert decision is not None
-    assert decision.outcome == ScanOutcome.INCOMPLETE
-    assert "reached total bound 6" in decision.reason
-    assert "no OPEN/WALL resolution" in decision.reason
+    assert decision.outcome == ScanOutcome.COMPLETE
+    assert scan.partial_complete
+    assert "unresolved edge" in decision.reason
 
     # The edge must be parked in _unresolved_non_frontier:
     assert _edge(0, 0, Direction.NORTH) in scan._unresolved_non_frontier
@@ -1168,9 +1165,10 @@ def _blind_obs(heading, left=True, right=True, sides=(True, True)):
     return CellObservation({"F": None, "L": left, "R": right}, front_state=("blind", None), side_echo=sides, heading=heading)
 
 
-def test_replay_batch7_a0_interior_exit_column_resolves_open_on_second_look_after_backoff():
+def test_replay_batch7_a0_interior_no_echo_after_backoff_stays_unknown():
     """A0 (seed 944486): robot (1,1) facing N, column open to the exit, back-off fired (40 mm), front legitimately no echo.
-    Interior edge: probe credit + blind look #1 must NOT resolve, look #2 -> OPEN. Never more than 2 REOBSERVEs."""
+    A back-off does not turn a missing echo into free-space evidence. The edge stays UNKNOWN
+    and the bounded survey eventually reports partial completion."""
     maze = _walled_maze(keep=[(1, 1, Direction.NORTH)])
     scan = ScanExplorer(maze, (1, 1))
     pose = Pose(1, 1, Direction.NORTH)
@@ -1179,13 +1177,16 @@ def test_replay_batch7_a0_interior_exit_column_resolves_open_on_second_look_afte
     scan.observe(pose, obs)
     assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.UNKNOWN          # one blind look is not enough
     assert scan.decide(pose).outcome == ScanOutcome.REOBSERVE
-    scan.observe(pose, obs)                                                          # fresh look #2
-    assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.OPEN
-    assert scan.decide(pose).outcome != ScanOutcome.REOBSERVE
-    assert scan._blind_looks.get((1, 1, Direction.NORTH), 0) == 0                    # counters cleared on resolution
+    decision = None
+    for _ in range(3):
+        scan.observe(pose, obs)
+        decision = scan.decide(pose)
+    assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.UNKNOWN
+    assert decision is not None and decision.outcome == ScanOutcome.COMPLETE
+    assert scan.partial_complete
 
 
-def test_replay_batch7_a1_interior_exit_row_resolves_open_on_second_look_after_backoff():
+def test_replay_batch7_a1_interior_no_echo_after_backoff_stays_unknown():
     """A1 (seed 559606): robot (1,2) facing E, exit (1,3,E), L=71 R=484."""
     maze = _walled_maze(keep=[(1, 2, Direction.EAST)])
     scan = ScanExplorer(maze, (1, 2))
@@ -1195,13 +1196,18 @@ def test_replay_batch7_a1_interior_exit_row_resolves_open_on_second_look_after_b
                           side_states=(("echo", 71.0), ("echo", 484.0)), side_echo=(True, True), heading=Direction.EAST)
     scan.observe(pose, obs)
     assert scan.decide(pose).outcome == ScanOutcome.REOBSERVE
-    scan.observe(pose, obs)
-    assert maze.get_wall_state(1, 2, Direction.EAST) == WallState.OPEN
+    decision = None
+    for _ in range(3):
+        scan.observe(pose, obs)
+        decision = scan.decide(pose)
+    assert maze.get_wall_state(1, 2, Direction.EAST) == WallState.UNKNOWN
+    assert decision is not None and decision.outcome == ScanOutcome.COMPLETE
+    assert scan.partial_complete
 
 
-def test_blind_looks_without_probe_credit_are_bounded_unresolved_and_end_incomplete():
+def test_blind_looks_without_probe_credit_are_bounded_unknown_partial_complete():
     """No back-off credit: border blind never becomes OPEN; after max_blind_looks (3) REOBSERVEs the edge is parked UNRESOLVED and,
-    with nothing else to scan, the scan ends INCOMPLETE (design question Q1), never COMPLETE and never a 300 s loop."""
+    with nothing else to scan, the bounded survey completes explicitly as partial, never fabricating a state."""
     maze = _walled_maze(keep=[(3, 1, Direction.NORTH)])
     scan = ScanExplorer(maze, (3, 1))
     pose = Pose(3, 1, Direction.NORTH)
@@ -1215,11 +1221,11 @@ def test_blind_looks_without_probe_credit_are_bounded_unresolved_and_end_incompl
             break
         reobserves += 1
     assert reobserves == 3                                                           # bounded, not 150
-    assert decision.outcome == ScanOutcome.INCOMPLETE
-    assert "unresolved" in decision.reason and "no OPEN/WALL" in decision.reason
+    assert decision.outcome == ScanOutcome.COMPLETE
+    assert "unresolved" in decision.reason
     assert maze.get_wall_state(3, 1, Direction.NORTH) == WallState.UNKNOWN
     assert (3, 1, Direction.NORTH) in scan._unresolved_non_frontier
-    assert not scan.complete
+    assert scan.complete and scan.partial_complete
 
 
 def test_unresolved_edge_does_not_stop_the_scan_from_visiting_other_frontiers():
@@ -1238,7 +1244,8 @@ def test_unresolved_edge_cleared_by_later_wall_or_traversal_evidence():
     maze = _walled_maze(1, 1, keep=[(0, 0, Direction.NORTH)])
     scan = ScanExplorer(maze, (0, 0))
     scan.mark_unresolved(0, 0, Direction.NORTH, "test")
-    assert scan.decide(Pose(0, 0, Direction.NORTH)).outcome == ScanOutcome.INCOMPLETE
+    assert scan.decide(Pose(0, 0, Direction.NORTH)).outcome == ScanOutcome.COMPLETE
+    assert scan.partial_complete
     scan.record_wall(0, 0, Direction.NORTH)
     assert not scan._open_unresolved()
     assert scan.decide(Pose(0, 0, Direction.NORTH)).outcome == ScanOutcome.COMPLETE
@@ -1301,11 +1308,10 @@ def test_probe_credit_survives_the_first_look_and_dies_with_the_pose():
     assert scan.probe_credit_mm(1, 1, Direction.NORTH) == 0.0                       # heading changed: credit gone
 
 
-def test_replay_batch7_a0_brain_loop_is_two_looks_not_150(make, monkeypatch):
-    """The brain loop (tick) with the A0 numbers: back-off reported (40 mm), front no echo twice -> edge OPEN, scan moves on."""
-    # (2, 1)'s north edge stays UNKNOWN too: that is the "exit column" the OPEN edge leads to, so once (1, 1) N resolves OPEN
-    # the scan has a frontier to MOVE to. (With every other edge walled, COMPLETE after OPEN is the CORRECT answer - nothing
-    # unknown is left and nothing is unresolved - see test_complete_is_never_returned_with_an_unresolved_edge.)
+def test_replay_batch7_a0_brain_loop_bounds_no_echo_and_keeps_unknown(make, monkeypatch):
+    """The brain loop bounds repeated no-echo looks and completes partially with UNKNOWN intact."""
+    # (2, 1)'s north edge is unreachable while (1, 1)N remains UNKNOWN, so the bounded
+    # survey completes partially once the first edge exhausts its look budget.
     maze = _walled_maze(keep=[(1, 1, Direction.NORTH), (2, 1, Direction.NORTH)])
     h = make().brain
     scan, nav = _scan_nav(h, maze, (1, 1), Pose(1, 1, Direction.NORTH))
@@ -1328,11 +1334,12 @@ def test_replay_batch7_a0_brain_loop_is_two_looks_not_150(make, monkeypatch):
         outcomes.append(nav.last_scan_decision.outcome)
         if nav.last_scan_decision.outcome != ScanOutcome.REOBSERVE:
             break
-    assert outcomes == [ScanOutcome.REOBSERVE, ScanOutcome.MOVE]
-    assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.OPEN
+    assert outcomes == [ScanOutcome.REOBSERVE] * 3 + [ScanOutcome.COMPLETE]
+    assert scan.partial_complete
+    assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.UNKNOWN
 
 
-def test_brain_loop_without_credit_ends_incomplete_after_a_bounded_number_of_ticks(make, monkeypatch):
+def test_brain_loop_without_credit_completes_partial_after_a_bounded_number_of_ticks(make, monkeypatch):
     maze = _walled_maze(keep=[(3, 1, Direction.NORTH)])
     h = make().brain
     scan, nav = _scan_nav(h, maze, (3, 1), Pose(3, 1, Direction.NORTH))
@@ -1356,14 +1363,15 @@ def test_brain_loop_without_credit_ends_incomplete_after_a_bounded_number_of_tic
         h._test_tick()
         ticks += 1
     assert ticks <= 5                                                                  # 4 blind looks, never 150
-    assert h.stage == "SCAN_INCOMPLETE"
+    assert h.stage == "SCAN_COMPLETE"
+    assert scan.partial_complete
     assert "unresolved" in nav.fault_reason
     assert maze.get_wall_state(3, 1, Direction.NORTH) == WallState.UNKNOWN
 
 
-def test_fix4d_brain_loop_without_credit_promotes_first_border_exit_open(make, monkeypatch):
-    """FIX 4D option (2): old bounded-loop numbers (sigma_fa=25, sigma_lat=5, certain, sides valid, blind)
-    promote the 1st border edge OPEN via rule:border_exit_certain_pose within 2 looks."""
+def test_repeated_border_no_echo_never_promotes_a_wall_to_open(make, monkeypatch):
+    """Regression for stress seed 604: even a certain pose plus valid sides cannot make
+    repeated no-echo readings prove an opening; a specular border wall must stay UNKNOWN."""
     maze = _walled_maze(keep=[(3, 1, Direction.NORTH)])
     h = make().brain
     scan, nav = _scan_nav(h, maze, (3, 1), Pose(3, 1, Direction.NORTH))
@@ -1378,21 +1386,19 @@ def test_fix4d_brain_loop_without_credit_promotes_first_border_exit_open(make, m
     monkeypatch.setattr(h, "_recent_front_state", lambda **k: ("blind", None))
     monkeypatch.setattr(h, "_recent_front_mm", lambda **k: None)
     monkeypatch.setattr(h, "_pre_fwd_samples", lambda: [])
-    for _ in range(3):
-        if h.stage != "SCANNING" or maze.get_wall_state(3, 1, Direction.NORTH) == WallState.OPEN:
+    for _ in range(6):
+        if h.stage != "SCANNING":
             break
         h._latest_obs = _blind_obs(Direction.NORTH)
         h._test_tick()
-    assert maze.get_wall_state(3, 1, Direction.NORTH) == WallState.OPEN
-    assert any(
-        e.get("evidence", {}).get("decided_by") == "rule:border_exit_certain_pose"
-        for e in h._decision_log
-    )
+    assert h.stage == "SCAN_COMPLETE"
+    assert scan.partial_complete
+    assert maze.get_wall_state(3, 1, Direction.NORTH) == WallState.UNKNOWN
+    assert not any(e.get("evidence", {}).get("decided_by") == "rule:border_exit_certain_pose" for e in h._decision_log)
 
 
-def test_fix4d_brain_loop_second_border_candidate_stays_unknown_and_ends_incomplete(make, monkeypatch):
-    """FIX 4D option (2): 1st border blind promotes OPEN; 2nd border blind candidate stays UNKNOWN
-    and ends SCAN_INCOMPLETE within bounded ticks."""
+def test_two_border_no_echo_candidates_stay_unknown_and_complete_partial(make, monkeypatch):
+    """Multiple blind border candidates remain UNKNOWN and terminate as an explicit partial survey."""
     maze = _walled_maze(keep=[(3, 3, Direction.NORTH), (3, 3, Direction.EAST)])
     h = make().brain
     scan, nav = _scan_nav(h, maze, (3, 3), Pose(3, 3, Direction.NORTH))
@@ -1415,20 +1421,17 @@ def test_fix4d_brain_loop_second_border_candidate_stays_unknown_and_ends_incompl
         h._latest_obs = _blind_obs(nav.pose.heading, left=None, right=None)
         h._test_tick()
         ticks += 1
-    assert ticks <= 6
-    assert h.stage == "SCAN_INCOMPLETE"
-    assert maze.get_wall_state(3, 3, Direction.NORTH) == WallState.OPEN
+    assert ticks <= 8
+    assert h.stage == "SCAN_COMPLETE"
+    assert scan.partial_complete
+    assert maze.get_wall_state(3, 3, Direction.NORTH) == WallState.UNKNOWN
     assert maze.get_wall_state(3, 3, Direction.EAST) == WallState.UNKNOWN
     assert (3, 3, Direction.EAST) in scan._unresolved_non_frontier
-    assert any(
-        (e["action"], e["outcome"]) == ("EDGE_UNRESOLVED", "WITHHELD")
-        and e.get("evidence", {}).get("decided_by") == "rule:border_exit_certain_pose"
-        for e in h._decision_log
-    )
+    assert not any(e.get("evidence", {}).get("decided_by") == "rule:border_exit_certain_pose" for e in h._decision_log)
 
 
-def test_fix1_interior_blind_looks_without_probe_credit_resolve_open():
-    """FIX 1 (Round 23): Interior edge with >= 2 blind looks, pose_certain, aligned heading resolves OPEN."""
+def test_interior_blind_looks_without_probe_credit_remain_unknown():
+    """Regression for stress seed 107: repeated dropout/no-echo must not erase a real interior wall."""
     maze = MazeMap(4, 4, known_border=False)
     scan = ScanExplorer(maze, (1, 1))
     pose = Pose(1, 1, Direction.NORTH)
@@ -1440,9 +1443,10 @@ def test_fix1_interior_blind_looks_without_probe_credit_resolve_open():
     dec1 = scan.decide(pose, pose_certain=True)
     assert dec1.outcome == ScanOutcome.REOBSERVE
 
-    # Second blind look: resolves to OPEN without needing probe credit!
-    scan.observe(pose, obs, pose_certain=True)
-    assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.OPEN
+    # Repeated blind looks still carry no occupancy evidence.
+    for _ in range(3):
+        scan.observe(pose, obs, pose_certain=True)
+    assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.UNKNOWN
 
     # If pose_certain is False, interior blind looks must NOT resolve OPEN
     maze2 = MazeMap(4, 4, known_border=False)
@@ -1628,17 +1632,18 @@ def test_sigma_lat_grows_with_pivots_and_resets_on_a_valid_side_echo():
     assert fa.sigma_lat_mm == fa.side_echo_sigma_mm  # an invalid/far echo neither resets nor grows
 
 
-def test_complete_is_never_returned_with_an_unresolved_edge():
-    """Honest end state (design question Q1): a parked (UNRESOLVED) edge keeps the scan INCOMPLETE - for interior AND border edges
-    (a SOUTH/WEST border edge normalises to a cell outside the grid; querying it used to raise IndexError)."""
+def test_partial_complete_preserves_every_unresolved_edge_as_unknown():
+    """A bounded survey can finish with unresolved interior or border edges, but it must expose
+    that it is partial and preserve UNKNOWN (including normalized SOUTH/WEST border edges)."""
     for (r, c, d) in [(1, 1, Direction.NORTH), (0, 2, Direction.SOUTH), (2, 0, Direction.WEST), (3, 1, Direction.NORTH), (1, 3, Direction.EAST)]:
         maze = _walled_maze(keep=[(r, c, d)])
         scan = ScanExplorer(maze, (r, c))
         scan.mark_unresolved(r, c, d, "test")                                        # must not raise for border edges
         decision = scan.decide(Pose(r, c, d))
-        assert decision.outcome == ScanOutcome.INCOMPLETE, (r, c, d, decision)
+        assert decision.outcome == ScanOutcome.COMPLETE, (r, c, d, decision)
         assert "unresolved" in (decision.reason or "")
-        assert scan.complete is False
+        assert scan.complete and scan.partial_complete
+        assert maze.get_wall_state(r, c, d) == WallState.UNKNOWN
     # Control: the same map with the edge RESOLVED (and nothing unresolved) is a legitimate COMPLETE.
     maze = _walled_maze(2, 1, keep=[(0, 0, Direction.NORTH)])
     maze.set_wall(0, 0, Direction.NORTH, WallState.OPEN, confidence=1.0)
@@ -1762,6 +1767,23 @@ def test_r29_fix_b_traversed_edge_cannot_become_wall_and_sets_pose_provisional()
     scan.observe(pose, CellObservation({"F": True}))
     assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.OPEN
     assert scan.pose_provisional is True
+
+
+def test_single_flank_flip_cannot_make_a_traversed_edge_question_the_pose():
+    """A 2% side-class flip is weaker than the definitive evidence that the robot crossed the edge."""
+    maze = MazeMap(4, 4, known_border=False)
+    scan = ScanExplorer(maze, (1, 1))
+    scan.record_traversal(1, 1, Direction.NORTH)
+
+    # Facing east, the left sonar looks north across the physically traversed edge.
+    scan.observe(
+        Pose(1, 1, Direction.EAST),
+        CellObservation({"L": True}, side_mm=(100.0, None), side_echo=(True, False)),
+    )
+
+    assert maze.get_wall_state(1, 1, Direction.NORTH) == WallState.OPEN
+    assert scan.pose_provisional is False
+    assert any("one flank WALL look" in entry for entry in scan.edge_log)
 
 
 def test_r29_fix_a_551644_partitioned_maze_ends_incomplete_not_complete():

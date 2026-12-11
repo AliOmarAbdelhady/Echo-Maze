@@ -297,7 +297,7 @@ start_host echomaze_bridge "$ROOT/ros2_ws/install/echomaze_bridge/lib/echomaze_b
 wait_for echomaze_bridge 35 bash -lc "ros2 node list | grep -q '/echomaze_bridge'"
 wait_for bridge_tcp_link 20 grep -q 'CONNECTED' "$LOG_DIR/echomaze_bridge.log"
 wait_for firmware_tcp_link 20 grep -q 'Client connected' "$LOG_DIR/firmware.log"
-start_host echomaze_brain "$ROOT/ros2_ws/install/echomaze_brain/lib/echomaze_brain/brain_node" --ros-args -p maze_width:="$COLS" -p maze_height:="$ROWS"   -p maze_metadata:="$MAZE_JSON" -p start_heading:=0   # spawn yaw pi/2 = facing north (0N)
+start_host echomaze_brain "$ROOT/ros2_ws/install/echomaze_brain/lib/echomaze_brain/brain_node" --ros-args -p maze_width:="$COLS" -p maze_height:="$ROWS"   -p maze_metadata:="$MAZE_JSON" -p start_heading:=0 -p auto_resume:=true   # spawn yaw pi/2 = facing north (0N)
 wait_for echomaze_brain 30 bash -lc "ros2 node list | grep -q 'echomaze_brain'"
 start_host ui_bridge "$ROOT/ros2_ws/install/echomaze_ui_bridge/lib/echomaze_ui_bridge/ui_bridge_node"
 wait_for ui_bridge 30 curl -fsS http://127.0.0.1:8080/api/status

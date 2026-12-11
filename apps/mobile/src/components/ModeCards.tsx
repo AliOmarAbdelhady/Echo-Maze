@@ -6,7 +6,7 @@ import type { ScanProgress } from '../logic/types';
 export interface ModeCardsProps {
   currentMode: string;
   stage?: string;
-  isArmed: boolean;
+  isReady: boolean;
   selectedCell: { row: number; col: number } | null;
   goalCell?: { row: number; col: number } | null;
   scan?: ScanProgress | null;
@@ -15,12 +15,14 @@ export interface ModeCardsProps {
   onAutonomousGo: () => void;
   onScanStart?: () => void;
   onScanStop?: () => void;
+  pendingMode?: string | null;
+  modeSwitchNotice?: string;
 }
 
 export const ModeCards: React.FC<ModeCardsProps> = ({
   currentMode,
   stage = 'IDLE',
-  isArmed,
+  isReady,
   selectedCell,
   goalCell,
   scan,
@@ -29,6 +31,8 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
   onAutonomousGo,
   onScanStart,
   onScanStop,
+  pendingMode = null,
+  modeSwitchNotice = '',
 }) => {
   const isEscapeActive = currentMode === 'ESCAPE' && ['ESCAPING', 'CONFIRMING_EXIT'].includes(stage);
   const escaped = currentMode === 'ESCAPE' && stage === 'ESCAPED';
@@ -42,6 +46,15 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
 
   return (
     <View style={styles.container}>
+      {(pendingMode || modeSwitchNotice) && (
+        <View testID="mode-switch-status" accessibilityLiveRegion="polite" style={styles.switchStatus}>
+          <Text style={styles.switchStatusText}>
+            {pendingMode
+              ? `${isScanning || isStopping ? 'Stopping scan, then starting' : 'Starting'} ${pendingMode === 'A_TO_B' ? 'Go to cell' : pendingMode.toLowerCase()}...`
+              : modeSwitchNotice}
+          </Text>
+        </View>
+      )}
       {/* Card 1: Escape the maze */}
       <View
         testID="card-escape"
@@ -69,8 +82,8 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
         <TouchableOpacity
           testID="btn-escape"
           accessibilityLabel="ESCAPE"
-          accessibilityState={{ disabled: escaped || isEscapeActive }}
-          disabled={escaped || isEscapeActive}
+          accessibilityState={{ disabled: escaped || isEscapeActive || Boolean(pendingMode) }}
+          disabled={escaped || isEscapeActive || Boolean(pendingMode)}
           onPress={onEscape}
           style={[
             styles.actionBtn,
@@ -120,8 +133,8 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
           <TouchableOpacity
             testID="btn-scan"
             accessibilityLabel={isPaused ? 'Resume scan' : isStopping ? 'Stopping…' : 'Start scan'}
-            accessibilityState={{ disabled: !isArmed || isScanning || isStopping }}
-            disabled={!isArmed || isScanning || isStopping}
+            accessibilityState={{ disabled: !isReady || isScanning || isStopping || Boolean(pendingMode) }}
+            disabled={!isReady || isScanning || isStopping || Boolean(pendingMode)}
             onPress={onScanStart}
             style={[
               styles.actionBtn,
@@ -148,8 +161,8 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
           <TouchableOpacity
             testID="btn-stop-scan"
             accessibilityLabel="Stop scanning"
-            accessibilityState={{ disabled: !isScanning }}
-            disabled={!isScanning}
+            accessibilityState={{ disabled: !isScanning || Boolean(pendingMode) }}
+            disabled={!isScanning || Boolean(pendingMode)}
             onPress={onScanStop}
             style={[
               styles.actionBtn,
@@ -199,6 +212,8 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
         <TouchableOpacity
           testID="btn-manual"
           accessibilityLabel="MANUAL"
+          accessibilityState={{ disabled: Boolean(pendingMode) }}
+          disabled={Boolean(pendingMode)}
           onPress={onManual}
           style={[
             styles.actionBtn,
@@ -241,8 +256,9 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
         <TouchableOpacity
           testID="btn-autonomous"
           accessibilityLabel="AUTONOMOUS"
-          accessibilityState={{ disabled: !selectedCell }}
-          disabled={!selectedCell}
+          accessibilityHint={selectedCell ? 'Starts navigation to the selected cell' : 'Choose a cell on the map, then press again'}
+          accessibilityState={{ disabled: Boolean(pendingMode) }}
+          disabled={Boolean(pendingMode)}
           onPress={onAutonomousGo}
           style={[
             styles.actionBtn,
@@ -273,6 +289,18 @@ const styles = StyleSheet.create({
   container: {
     gap: 10,
     marginVertical: 6,
+  },
+  switchStatus: {
+    padding: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.primarySubtle,
+    borderWidth: 1,
+    borderColor: theme.colors.primaryBorder,
+  },
+  switchStatusText: {
+    color: theme.colors.textMain,
+    fontWeight: '700',
+    textAlign: 'center',
   },
   card: {
     padding: 14,

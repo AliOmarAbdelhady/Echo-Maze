@@ -20,12 +20,13 @@ import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import BatteryState, Imu, Range
 from std_msgs.msg import Header, String
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 
 from echomaze_interfaces.action import ExecutePrimitive
 from echomaze_interfaces.msg import CellObs
@@ -44,6 +45,22 @@ from .tcp_client import EchoMazeTcpClient
 def euler_to_quaternion(yaw_rad: float) -> tuple[float, float, float, float]:
     half = yaw_rad * 0.5
     return (0.0, 0.0, math.sin(half), math.cos(half))
+
+
+def geometry_from_json(text: str) -> Optional[tuple[int, int]]:
+    """(inner_mm, pitch_mm) from the brain's latched /maze/geometry JSON, or None if unusable.
+
+    The firmware range check (cell_geometry.h) is the authority; this only rejects garbage.
+    """
+    try:
+        d = json.loads(text)
+        inner = int(round(float(d["inner_mm"])))
+        pitch = int(round(float(d["pitch_mm"])))
+    except (ValueError, TypeError, KeyError):
+        return None
+    if inner <= 0 or pitch < inner:
+        return None
+    return inner, pitch
 
 
 FAULT_FLAG_OBSTACLE = 0x02  # TelemetryMsg.fault_flags bit (PROTOCOL.md)
@@ -100,6 +117,15 @@ class EchoMazeBridgeNode(Node):
         self.declare_parameter("heartbeat_clock", "wall")
         # /robot_state is re-published at this rate (latest firmware state) so UIs never lag telemetry.
         self.declare_parameter("state_publish_hz", 20.0)
+        # Horn lease per /horn on=true call (protocol v2.4 CMD_HORN). The apps repeat on=true every 150 ms
+        # while the button is held, so 400 ms survives two lost repeats and a lost release ends within 400 ms.
+        self.declare_parameter("horn_ttl_ms", 400)
+        # Owner decision 2026-12-09: the car is always armed. The firmware boots DISARMED and drops to FAULT_LINK
+        # when its 200 ms link watchdog fires (motors stop); the bridge sends ARM again from those two states,
+        # at most once per auto_arm_retry_s. FAULT_ESTOP (latched) and sensor faults are never cleared here:
+        # a mission tap clears an E-STOP (gateway _ensure_armed).
+        self.declare_parameter("always_armed", True)
+        self.declare_parameter("auto_arm_retry_s", 1.0)
 
         self.host = host if host is not None else self.get_parameter("host").get_parameter_value().string_value
         self.port = port if port is not None else self.get_parameter("port").get_parameter_value().integer_value
@@ -109,6 +135,11 @@ class EchoMazeBridgeNode(Node):
         self.max_speed_mps = self.get_parameter("max_speed_mps").get_parameter_value().double_value
         self.heartbeat_hz = self.get_parameter("heartbeat_hz").get_parameter_value().double_value
         self.heartbeat_clock = self.get_parameter("heartbeat_clock").get_parameter_value().string_value
+        self.horn_ttl_ms = int(self.get_parameter("horn_ttl_ms").get_parameter_value().integer_value)
+        self.always_armed = bool(self.get_parameter("always_armed").value)
+        self.auto_arm_retry_s = float(self.get_parameter("auto_arm_retry_s").value)
+        self._last_auto_arm = float("-inf")
+        self.auto_arm_count = 0
 
         self.get_logger().info(f"Initializing echomaze_bridge targeting {self.host}:{self.port}")
 
@@ -141,6 +172,8 @@ class EchoMazeBridgeNode(Node):
         self.srv_disarm = self.create_service(Trigger, "/disarm", self._handle_disarm, callback_group=self.cb_group)
         self.srv_estop = self.create_service(Trigger, "/estop", self._handle_estop, callback_group=self.cb_group)
         self.srv_cmd_wheels = self.create_service(CmdWheels, "/cmd_wheels", self._handle_cmd_wheels, callback_group=self.cb_group)
+        # Horn: data=true sounds it for horn_ttl_ms (renewed by every call), data=false stops it. Any robot state.
+        self.srv_horn = self.create_service(SetBool, "/horn", self._handle_horn, callback_group=self.cb_group)
 
         # NO /cmd_vel subscription. /cmd_vel is the sim_adapter's OUTPUT to Gazebo (it republishes the firmware's own
         # motor PWM as a Twist). Listening to it fed the firmware's motor output back to it as CMD_WHEELS: ~20
@@ -161,6 +194,14 @@ class EchoMazeBridgeNode(Node):
         self.last_state_str = "DISARMED"
         self.is_connected = False
         self.last_fault_flags = 0
+        # Owner's cell size (brain /brain/configure -> latched /maze/geometry). Sent to the firmware
+        # as SET_GEOMETRY (protocol v2.3) on every handshake and on every change, so the car's
+        # travel time, front stop and centring always match the maze the planner uses.
+        self._geometry: Optional[tuple[int, int]] = None
+        self._geometry_lock = threading.Lock()
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        self.sub_geometry = self.create_subscription(String, "/maze/geometry", self._on_geometry, latched)
 
         # Initialize TCP Client
         self.client = EchoMazeTcpClient(
@@ -195,6 +236,29 @@ class EchoMazeBridgeNode(Node):
     def _on_connection_change(self, connected: bool):
         self.is_connected = connected
         self.get_logger().info(f"Robot connection status: {'CONNECTED' if connected else 'DISCONNECTED'}")
+        if connected:
+            self._push_geometry()
+
+    def _on_geometry(self, msg: String):
+        geom = geometry_from_json(msg.data)
+        if geom is None:
+            self.get_logger().warning(f"Ignoring unusable /maze/geometry: {msg.data!r}")
+            return
+        with self._geometry_lock:
+            self._geometry = geom
+        self._push_geometry()
+
+    def _push_geometry(self) -> bool:
+        with self._geometry_lock:
+            geom = self._geometry
+        if geom is None or not self.client.is_connected:
+            return False
+        if not self.client.supports_geometry:
+            self.get_logger().warning("Firmware predates protocol v2.3: cell size stays at its compiled default")
+            return False
+        ok = self.client.send_geometry(*geom)
+        self.get_logger().info(f"SET_GEOMETRY inner={geom[0]} mm pitch={geom[1]} mm -> {'sent' if ok else 'FAILED'}")
+        return ok
 
     def _on_telemetry(self, t: TelemetryMsg):
         now = self.get_clock().now().to_msg()
@@ -260,6 +324,7 @@ class EchoMazeBridgeNode(Node):
         }
         state_str = state_names.get(t.state, f"UNKNOWN_{t.state}")
         self.last_state_str = state_str
+        self._maybe_auto_arm(state_str)
         state_msg = String()
         state_msg.data = state_str
         self.pub_robot_state.publish(state_msg)
@@ -305,6 +370,22 @@ class EchoMazeBridgeNode(Node):
         msg.confidence_right = obs.confidence_right
         self.pub_cell_obs.publish(msg)
 
+    AUTO_ARM_STATES = ("DISARMED", "FAULT_LINK")
+
+    def _maybe_auto_arm(self, state_str: str) -> bool:
+        """Keep the car armed: ARM from DISARMED (boot) or FAULT_LINK (link watchdog), rate-limited."""
+        if not self.always_armed or state_str not in self.AUTO_ARM_STATES:
+            return False
+        now = time.monotonic()
+        if now - self._last_auto_arm < self.auto_arm_retry_s:
+            return False
+        self._last_auto_arm = now
+        ok = self.client.send_arm(session_id=int(time.time()) & 0xFFFFFFFF)
+        if ok:
+            self.auto_arm_count += 1
+            self.get_logger().info(f"always armed: car was {state_str}, ARM sent")
+        return ok
+
     def _handle_arm(self, request, response):
         ok = self.client.send_arm(session_id=int(time.time()) & 0xFFFFFFFF)
         response.success = ok
@@ -343,6 +424,20 @@ class EchoMazeBridgeNode(Node):
         self.pub_manual_drive.publish(t)
         response.success = ok
         response.message = "Wheels command sent" if ok else "Failed to send wheels command"
+        return response
+
+    def _handle_horn(self, request, response):
+        if not self.client.is_connected:
+            response.success = False
+            response.message = "horn refused: robot not connected"
+            return response
+        if not self.client.supports_horn:
+            response.success = False
+            response.message = "horn unavailable: firmware has no buzzer (needs protocol v2.4 and PIN_BUZZER wired)"
+            return response
+        ok = self.client.send_horn(bool(request.data), self.horn_ttl_ms)
+        response.success = ok
+        response.message = ("Horn on" if request.data else "Horn off") if ok else "Failed to send horn command"
         return response
 
     def _cancel_primitive(self, goal_handle):

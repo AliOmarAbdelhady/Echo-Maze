@@ -158,7 +158,8 @@ class TestGuideMatchesCode(unittest.TestCase):
             self.assertIn(f"{sonar}:GND", self.gnd, f"{side} sonar GND is not on ground")
         src = (HAL / "esp32_sonar.cpp").read_text(encoding="utf-8")
         for side in ("FRONT", "LEFT", "RIGHT"):
-            self.assertIn(f"{side.lower()}_.init(PIN_SONAR_{side}_TRIG, PIN_SONAR_{side}_ECHO)", src)
+            # TRIG then ECHO of the same side must lead the call; trailing args (e.g. Kalman R) are allowed.
+            self.assertRegex(src, rf"\b{side.lower()}_\.init\(\s*PIN_SONAR_{side}_TRIG\s*,\s*PIN_SONAR_{side}_ECHO\s*[,)]")
 
     def test_imu(self):
         self.assertIn("imu:SDA", self.bb.net(self.esp(self.pins["PIN_I2C_SDA"])))

@@ -464,7 +464,9 @@ def test_primitives_never_run_under_the_brain_lock(make, monkeypatch):
 
     assert h.fake.executed == [FWD, LEFT, RIGHT, ABOUT, FWD, ABOUT, STOP]
     assert len(seen["primitive"]) == len(h.fake.executed) and not any(seen["primitive"]), seen["primitive"]
-    assert len(seen["validate"]) == 4 and all(seen["validate"])      # one per motion request (HALT has no refusal path)
+    # Each motion is validated before and after acquiring the execution mutex:
+    # stable refusal semantics first, then a TOCTOU-safe state recheck.
+    assert len(seen["validate"]) == 8 and all(seen["validate"])      # HALT has no refusal path
     assert len(seen["fold"]) == 4 and all(seen["fold"])              # one per motion request
 
 
@@ -481,7 +483,7 @@ def test_a_failed_turn_blocks_every_autonomous_mode_until_the_robot_is_placed(ma
     b = h.brain
     r = ask(h, LEFT)
     assert r.success is False and "turn did not complete (timed out)" in r.message, r.message
-    assert "heading is now uncertain" in r.message and "Recover" in r.message, r.message
+    assert "heading is now uncertain" in r.message and "Place the car" in r.message, r.message
     assert b._heading_uncertain is True and b._manual_pose_valid is False
     assert (b._decision_log[-1]["action"], b._decision_log[-1]["outcome"]) == ("TURN_L90", "HEADING_UNCERTAIN")
     monkeypatch.setattr(b, "_reanchor_pose", lambda: pytest.fail("the re-anchor was consulted on an uncertain heading"))
@@ -490,7 +492,7 @@ def test_a_failed_turn_blocks_every_autonomous_mode_until_the_robot_is_placed(ma
         res = h.call(mode, row, col)
         assert res.success is False and "heading is uncertain" in res.message, res.message
         last = b._decision_log[-1]
-        assert last["outcome"] == "REFUSED" and "heading is uncertain" in last["why"] and "Recover" in last["why"]
+        assert last["outcome"] == "REFUSED" and "heading is uncertain" in last["why"] and "Place the car" in last["why"]
     response = b._handle_start(Trigger.Request(), Trigger.Response())   # /maze/start goes through the same gate
     assert response.success is False and "heading is uncertain" in response.message
     assert b.navigator is None and b.stage == "IDLE" and h.fake.executed == [LEFT]

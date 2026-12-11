@@ -121,7 +121,19 @@ static const uint8_t VEC_25_PAYLOAD[] = { 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x
 static const uint8_t VEC_25_PRE_COBS[] = { 0x02, 0x0d, 0x21, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x64, 0x64, 0x64, 0x45, 0x87 };
 static const uint8_t VEC_25_WIRE[] = { 0x04, 0x02, 0x0d, 0x21, 0x01, 0x01, 0x01, 0x01, 0x02, 0x03, 0x06, 0x64, 0x64, 0x64, 0x45, 0x87, 0x00 };
 
-static const GoldenVector GOLDEN_VECTORS[26] = {
+static const uint8_t VEC_26_PAYLOAD[] = { 0x5e, 0x01, 0x6d, 0x01 };
+static const uint8_t VEC_26_PRE_COBS[] = { 0x02, 0x10, 0x28, 0x00, 0x5e, 0x01, 0x6d, 0x01, 0xaf, 0x3c };
+static const uint8_t VEC_26_WIRE[] = { 0x04, 0x02, 0x10, 0x28, 0x07, 0x5e, 0x01, 0x6d, 0x01, 0xaf, 0x3c, 0x00 };
+
+static const uint8_t VEC_27_PAYLOAD[] = { 0x01, 0x90, 0x01 };
+static const uint8_t VEC_27_PRE_COBS[] = { 0x02, 0x11, 0x29, 0x00, 0x01, 0x90, 0x01, 0x3b, 0x51 };
+static const uint8_t VEC_27_WIRE[] = { 0x04, 0x02, 0x11, 0x29, 0x06, 0x01, 0x90, 0x01, 0x3b, 0x51, 0x00 };
+
+static const uint8_t VEC_28_PAYLOAD[] = { 0x00, 0x00, 0x00 };
+static const uint8_t VEC_28_PRE_COBS[] = { 0x02, 0x11, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x13, 0x80 };
+static const uint8_t VEC_28_WIRE[] = { 0x04, 0x02, 0x11, 0x2a, 0x01, 0x01, 0x01, 0x03, 0x13, 0x80, 0x00 };
+
+static const GoldenVector GOLDEN_VECTORS[29] = {
     { "HELLO", 1, 1, VEC_0_PAYLOAD, 2, VEC_0_PRE_COBS, 8, VEC_0_WIRE, 10 },
     { "HELLO_ACK", 2, 1, VEC_1_PAYLOAD, 7, VEC_1_PRE_COBS, 13, VEC_1_WIRE, 15 },
     { "HEARTBEAT", 3, 10, VEC_2_PAYLOAD, 4, VEC_2_PRE_COBS, 10, VEC_2_WIRE, 12 },
@@ -148,8 +160,11 @@ static const GoldenVector GOLDEN_VECTORS[26] = {
     { "CELL_OBS_HEADING_1", 13, 31, VEC_23_PAYLOAD, 9, VEC_23_PRE_COBS, 15, VEC_23_WIRE, 17 },
     { "CELL_OBS_HEADING_2", 13, 32, VEC_24_PAYLOAD, 9, VEC_24_PRE_COBS, 15, VEC_24_WIRE, 17 },
     { "CELL_OBS_HEADING_3", 13, 33, VEC_25_PAYLOAD, 9, VEC_25_PRE_COBS, 15, VEC_25_WIRE, 17 },
+    { "SET_GEOMETRY", 16, 40, VEC_26_PAYLOAD, 4, VEC_26_PRE_COBS, 10, VEC_26_WIRE, 12 },
+    { "CMD_HORN_ON", 17, 41, VEC_27_PAYLOAD, 3, VEC_27_PRE_COBS, 9, VEC_27_WIRE, 11 },
+    { "CMD_HORN_OFF", 17, 42, VEC_28_PAYLOAD, 3, VEC_28_PRE_COBS, 9, VEC_28_WIRE, 11 },
 };
 
-constexpr size_t NUM_GOLDEN_VECTORS = 26;
+constexpr size_t NUM_GOLDEN_VECTORS = 29;
 
 #endif // ECHOMAZE_TEST_VECTORS_H

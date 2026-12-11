@@ -236,6 +236,34 @@ def test_verified_traversal_with_a_trusted_pose_is_written_open_as_before():
     assert not scan.is_provisional(4, 5, S)
 
 
+def test_markov_pose_correction_needs_a_physical_anchor_before_writing_open():
+    """Regression for stress seed 6: a wrong Markov correction wrote six false OPEN edges."""
+    maze = MazeMap(4, 4, known_border=False)
+    scan = ScanExplorer(maze, (2, 0))
+    nav = Navigator(maze, NavMode.SCAN, Pose(2, 0, N), scan=scan, use_absolute_heading=True)
+    nav.pose_provisional = True
+
+    class ResolvedElsewhere:
+        markov_log = []
+
+        def update(self, *args, **kwargs):
+            return None
+
+        def is_resolved(self, *args, **kwargs):
+            return True, Pose(2, 1, N), 0.95, 0.02, 47.5
+
+    nav._markov_localizer = ResolvedElsewhere()
+    obs = look({"F": None, "L": None, "R": None}, N, front=("blind", None))
+
+    nav._step_markov_recovery(obs)
+    nav.record_verified_traversal(2, 1, N)
+
+    assert nav.pose == Pose(2, 1, N)
+    assert nav.pose_provisional and not nav.pose_certain
+    assert maze.get_wall_state(2, 1, N) == WallState.UNKNOWN
+    assert scan.is_provisional(2, 1, N)
+
+
 def test_recovery_down_a_corridor_no_longer_ends_disconnected():
     """Navigator-level replay of the 495787 shape (L98-L165): withheld travel, four turns, two far-echo moves, then
     'step exhaustion: belief confirmed as candidate #1 … continuing scan provisional'. The tree's next decision was

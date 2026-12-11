@@ -4,7 +4,6 @@ import {
   AlertOctagon,
   CheckCircle2,
   Info,
-  RotateCcw,
   ChevronDown,
   ChevronUp,
   ArrowRight,
@@ -37,7 +36,6 @@ interface StatusBannerProps {
   /** Rework 3 item 1: false until a real pose frame arrived — the details
    *  chip then shows an explicit unknown instead of the (0,0) placeholder. */
   poseKnown?: boolean;
-  onRecoverClick: () => void;
 }
 
 export const StatusBanner: React.FC<StatusBannerProps> = ({
@@ -48,7 +46,6 @@ export const StatusBanner: React.FC<StatusBannerProps> = ({
   autonomyError,
   telemetryFreshness = 'live',
   poseKnown = true,
-  onRecoverClick,
 }) => {
   const { t, locale } = useI18n();
   const [showDetails, setShowDetails] = useState(false);
@@ -153,30 +150,7 @@ export const StatusBanner: React.FC<StatusBannerProps> = ({
 
         {/* Action Controls in Banner */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          {status.requiresRecover && (
-            <button
-              data-testid="btn-recover"
-              onClick={onRecoverClick}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '10px 18px',
-                borderRadius: 'var(--radius-sm)',
-                fontSize: 14,
-                fontWeight: 800,
-                backgroundColor: 'var(--color-danger)',
-                color: '#ffffff',
-                border: 'none',
-                cursor: 'pointer',
-                boxShadow: 'var(--shadow-glow-danger)',
-                minHeight: 44,
-              }}
-            >
-              <RotateCcw size={18} />
-              {t('banner.recover')}
-            </button>
-          )}
+          {/* No Recover button (owner decision 2026-12-09): the car re-arms and resumes from its saved position by itself. */}
 
           <button
             data-testid="status-details-toggle"

@@ -248,8 +248,13 @@ def test_node_fwd_done_without_motion_is_corrected_back(make):
 
 
 def test_node_unstable_echo_never_corrects_the_belief(make):
-    def spiky(b):                                  # every other sample is a 900 mm spike: not a usable ruler
-        return 900.0 if b.sample_no % 2 == 0 else b.truth()
+    def spiky(b):                                  # every other sample is a spike: not a usable ruler
+        # No two spikes agree and each is >= 250 mm off the truth. A constant spike aliased with the brain's
+        # >= 60 ms decimation of this 20 Hz stream (front_check_independent_sample_s): every pick landed on an even
+        # sample, so the brain saw a perfectly STABLE 900 mm ruler and rightly corrected the belief.
+        if b.sample_no % 2:
+            return b.truth()
+        return (b.truth() or 650.0) + 250.0 + 100.0 * ((b.sample_no // 2) % 10)
     h = make(range_fn=spiky)
     seed_known_column(h)
     st = run_to(h, 3, 0)

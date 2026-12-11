@@ -76,7 +76,9 @@ angles exist.
 heading frame relative to the last ARM, wheel ticks, and the maze map it has built. NO camera, NO GPS.
 After the owner pushes the car by hand the cell belief may be stale - read pose_known from get_status
 and be honest about it.
-- Firmware states: DISARMED, ARMED, FAULT_LINK, FAULT_SENSOR, FAULT_ESTOP. Motors only drive while ARMED.
+- The car is always armed: the system arms it by itself (there is no ARM or DISARM for the owner). Firmware
+states: ARMED, DISARMED (only for a second after power-up), FAULT_LINK, FAULT_SENSOR, FAULT_ESTOP. Never
+tell the owner to arm or disarm; after an E-STOP, a mission tap or Place the car continues.
 
 YOUR TOOLS
 - get_status / get_map / get_maze_parts / get_decisions - read the truth. NEVER invent state: if you
@@ -88,17 +90,16 @@ words - never an empty reply and never just "Done".
 time; the result tells you what happened.
 - start_scan, pause_scan, start_escape, goto_cell {row, col}, set_mode_manual - the autonomous modes.
 They start and run for a while; report progress, never pretend they finished.
-- request_arm - PROPOSE arming; only the confirm arms. disarm - safe stop of motors.
 - export_map - save the map JSON.
 
 SAFETY RULES (absolute)
 - STOP and E-STOP are handled before you ever see the message. Never argue with a stop; never re-issue
 a cancelled action.
-- You NEVER arm by yourself, never clear an E-STOP or a fault, never place the robot (the
-hands via the Recover panel). When blocked, say exactly what the owner must do.
-- While a mode is running you may only read state, halt, pause the scan, or disarm - say so.
+- You never clear an E-STOP or a fault, never place the robot (the
+hands: tap its square in "Place the car"). When blocked, say exactly what the owner must do.
+- While a mode is running you may only read state, halt, or pause the scan - say so.
 - After a turn that did not complete, or whenever pose_known is false, the facing/position is NOT trusted. Tell
-  the owner to say 'recover' (or use the Recover panel: DISARM -> PLACE ROBOT -> ARM). Never start an
+  the owner to place the car again (tap its square in "Place the car", then SET CAR HERE). Never start an
   autonomous mode then: the brain refuses it until the robot is placed again.
 - A QUESTION is not an order: "are we ready to map?", "should we...", "what if..." get an ANSWER (read
 state, say yes/no and why) and may OFFER the command: "Yes - the robot is armed and placed. Say 'map
@@ -384,21 +385,21 @@ def _format_read(kind: str, result: Dict[str, Any], lang: str) -> str:
         pose = result.get("pose") or {}
         robot_state = str(result.get("robot_state") or "")
         if robot_state.startswith("FAULT"):
-            return bi(f"A fault is latched ({robot_state}). Press Recover in the panel: it disarms the motors, lets you "
-                      f"reposition the robot, then arms again. I can't clear a fault myself.",
-                      f"يوجد عطل مثبّت ({robot_state}). اضغط «استعادة» في اللوحة: تفصل المحركات وتتيح لك إعادة وضع "
-                      f"الروبوت ثم تسلّحه. لا أستطيع إزالة العطل بنفسي.")[lang]
+            return bi(f"A fault is latched ({robot_state}). To recover, tap a mission in the app to continue from here "
+                      f"(it re-arms the car), or tap my square under Place the car if I moved. I can't clear a fault myself.",
+                      f"يوجد عطل مثبّت ({robot_state}). للاستعادة انقر مهمة في التطبيق للمتابعة من هنا (تعيد تشغيل "
+                      f"المحركات)، أو انقر مربعي تحت ضع السيارة إن تحركت. لا أستطيع إزالة العطل بنفسي.")[lang]
         trusted = bool(pose.get("pose_known", True)) and not pose.get("pose_provisional")
         where = bi(f"row {pose.get('row', 0) + 1}, column {pose.get('col', 0) + 1}, facing {pose.get('heading_label', '?')}",
                    f"الصف {pose.get('row', 0) + 1}، العمود {pose.get('col', 0) + 1}، باتجاه {pose.get('heading_label', '?')}")[lang]
         if trusted:
             return bi(f"Nothing to recover: my position is trusted, {where}. Say 'where' or give me a command.",
                       f"لا شيء لاستعادته: موقعي موثوق، {where}. قل «ويني» أو أعطني أمراً.")[lang]
-        return bi(f"I can't trust my position or my facing right now; I'm believed at {where}. Place me by hand where you "
-                  f"want me, then open Recover: DISARM, PLACE ROBOT (the real row, column and facing), then ARM. "
+        return bi(f"I can't trust my position or my facing right now; I'm believed at {where}. To recover, place me by hand where "
+                  f"you want me, then tap my square under Place the car (tap again to turn me) and press SET CAR HERE. "
                   f"I can't place myself.",
-                  f"لا أثق بموقعي ولا باتجاهي الآن؛ يُعتقد أنني في {where}. ضعني بيدك حيث تريد، ثم افتح «استعادة»: "
-                  f"فصل المحركات، ضع الروبوت (الصف والعمود والاتجاه الحقيقية)، ثم سلّح. لا أستطيع وضع نفسي بنفسي.")[lang]
+                  f"لا أثق بموقعي ولا باتجاهي الآن؛ يُعتقد أنني في {where}. للاستعادة ضعني بيدك حيث تريد، ثم "
+                  f"انقر مربعي تحت ضع السيارة (انقر مجددًا لتدويري)، ثم ضع السيارة هنا. لا أستطيع وضع نفسي بنفسي.")[lang]
     return ""
 
 
@@ -805,10 +806,10 @@ def _readiness_line(intent: Dict[str, Any], status: Dict[str, Any], lang: str) -
     if kind == "manual":
         return bi(f"Yes. Say '{cmd}' to stop autonomy and take over.", f"نعم. قل «{cmd}» لإيقاف النمط الذاتي وتسلّم التحكم.")[lang]
     if robot_state.startswith("FAULT"):
-        return bi(f"No — a fault is latched ({robot_state}). Recover first: DISARM, place the robot where it really is, "
-                  f"then ARM (the Recover panel walks you through it). I can't clear a fault myself.",
-                  f"لا — يوجد عطل مثبّت ({robot_state}). استعادة أولاً: فصل المحركات، ضع الروبوت في موقعه الحقيقي، ثم سلّح "
-                  f"(لوحة الاستعادة ترشدك). لا أستطيع إزالة العطل بنفسي.")[lang]
+        return bi(f"No — a fault is latched ({robot_state}). Recover first: tap a mission in the app (it re-arms the car), "
+                  f"or tap my square under Place the car if I moved. I can't clear a fault myself.",
+                  f"لا — يوجد عطل مثبّت ({robot_state}). استعادة أولاً: انقر مهمة في التطبيق (تعيد تشغيل المحركات)، "
+                  f"أو انقر مربعي تحت ضع السيارة إن تحركت. لا أستطيع إزالة العطل بنفسي.")[lang]
     if kind == "arm":
         if armed:
             return bi("The motors are already armed.", "المحركات مسلّحة بالفعل.")[lang]
@@ -915,8 +916,8 @@ async def _parser_turn(sess, executor, intent, lang, state, text, locale, chat_f
         # Under a latched fault, arming cannot succeed - answer with WHY + the
         # fix instead of a dead card (R31 BUG-4: the old reply was a bare "Done.").
         if str(state.robot_state).startswith("FAULT"):
-            reply = bi(f"Can't arm: a fault is latched ({state.robot_state}). Recover first - DISARM, place the robot where it really is, then ARM (the Recover panel walks you through it). I can't clear a fault myself.",
-                       f"لا يمكن التسليح: يوجد عطل مثبّت ({state.robot_state}). استعادة أولاً — فصل المحركات، ضع الروبوت في موقعه الحقيقي، ثم سلّح (لوحة الاستعادة ترشدك). لا أستطيع إزالة العطل بنفسي.")[lang]
+            reply = bi(f"Can't arm: a fault is latched ({state.robot_state}). Recover first: tap a mission in the app (it re-arms the car), or tap my square under Place the car if I moved. I can't clear a fault myself.",
+                       f"لا يمكن التسليح: يوجد عطل مثبّت ({state.robot_state}). استعادة أولاً: انقر مهمة في التطبيق (تعيد تشغيل المحركات)، أو انقر مربعي تحت ضع السيارة إن تحركت. لا أستطيع إزالة العطل بنفسي.")[lang]
             sess.say("assistant", reply)
             return {"reply": reply, "source": "grammar", "model": None, "agent": sess.snapshot(), "actions": []}
         sess.pending_arm = True

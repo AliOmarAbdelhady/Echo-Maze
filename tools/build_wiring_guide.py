@@ -32,6 +32,10 @@ SOURCES = [
     ("TT motor: about 150-200 mA without load, 3-6 V", "https://www.adafruit.com/product/3777"),
     ("ESP32 resets when motors start: a supply that sags", "https://forum.arduino.cc/t/my-esp32-keeps-resetting-when-the-motors-start/1281735"),
     ("Series and parallel cells: match voltages before joining in parallel", "https://www.cadex.com/blog/post/bu-summarized-series-and-parallel-battery-configurations"),
+    ("Buzzer drive circuits: active (indicator) vs passive, NPN switch, flyback diode", "https://www.sameskydevices.com/blog/buzzer-basics-technologies-tones-and-driving-circuits"),
+    ("5 V 12 mm active magnetic buzzer TMB12A05: 4-8 V, 30 mA", "https://jlcpcb.com/partdetail/YUEXIN-TMB12A05/C781860"),
+    ("Buzzer wash label: keeps cleaning liquid out, remove after washing", "https://forum.digikey.com/t/washing-recommendations-on-this-part/69472"),
+    ("ESP32 strapping pins are GPIO0, 2, 5, 12, 15 (GPIO26 is free)", "https://docs.espressif.com/projects/esp-idf/en/v5.3.1/esp32/api-reference/peripherals/gpio.html"),
 ]
 
 JUMPER_WORDS = ("female-male", "female-female", "male-male")
@@ -86,6 +90,7 @@ PIN_ROWS = [
     ("PIN_SONAR_LEFT_TRIG", "Left sensor TRIG"), ("PIN_SONAR_LEFT_ECHO", "Left sensor ECHO (through 1k/2k)"),
     ("PIN_SONAR_RIGHT_TRIG", "Right sensor TRIG"), ("PIN_SONAR_RIGHT_ECHO", "Right sensor ECHO (through 1k/2k)"),
     ("PIN_I2C_SDA", "IMU SDA"), ("PIN_I2C_SCL", "IMU SCL"), ("PIN_BATTERY_SENSE", "Battery level (through 100k/33k)"),
+    ("PIN_BUZZER", "Horn: 1k -> NPN base (buzzer on 5 V)"),
 ]
 
 

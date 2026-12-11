@@ -67,8 +67,7 @@ Check the link in `logs/car/echomaze_bridge.log` (`CONNECTED`). Do **not** rely 
 - `firmware_esp32/platformio.ini`: pinned `platformio/espressif32 @ 8.0.0` (9.0.0, released 2026-11-30, moved to
   Arduino-ESP32 4.x and drops `esp_adc_cal.h`); the Network include uses `${platformio.packages_dir}`, not a hard-coded home directory.
 - `pnpm-workspace.yaml`: `esbuild: true` (was the unfilled placeholder `set this to true or false`).
-- Portable paths: `echomaze_brain/core/completion_shadow.py` (ML model default; `$ECHOMAZE_ROOT` override),
-  `echomaze_sim/test/test_robot_model.py`, `echomaze_brain/test/test_ml_sensor_model.py`.
+- Portable paths: `echomaze_sim/test/test_robot_model.py` (the ML models that also used this were removed; see `docs/ML-EVALUATION.md`).
 - `scripts/spawn_robot.sh` honours `ECHOMAZE_SKIP_ROS_SOURCE=1` (as `sim_up.sh` does); its test uses it.
 
 Not set up (large, not needed for sim/car testing): Android SDK/Gradle for building APKs, Rust toolchain for the

@@ -1,6 +1,6 @@
 {
   "protocol_version": 2,
-  "vectors_count": 26,
+  "vectors_count": 29,
   "vectors": [
     {
       "name": "HELLO",
@@ -365,6 +365,48 @@
       "pre_cobs_hex": "020d21000000000003006464644587",
       "cobs_hex": "04020d21010101010203066464644587",
       "wire_hex": "04020d2101010101020306646464458700"
+    },
+    {
+      "name": "SET_GEOMETRY",
+      "description": "v2.3 owner maze geometry: 350 mm inside, 365 mm pitch",
+      "msg_id": 16,
+      "msg_name": "SET_GEOMETRY",
+      "seq": 40,
+      "payload_len": 4,
+      "payload_hex": "5e016d01",
+      "crc16": "0x3CAF",
+      "crc16_bytes_le_hex": "af3c",
+      "pre_cobs_hex": "021028005e016d01af3c",
+      "cobs_hex": "04021028075e016d01af3c",
+      "wire_hex": "04021028075e016d01af3c00"
+    },
+    {
+      "name": "CMD_HORN_ON",
+      "description": "v2.4 horn on, 400 ms lease",
+      "msg_id": 17,
+      "msg_name": "CMD_HORN",
+      "seq": 41,
+      "payload_len": 3,
+      "payload_hex": "019001",
+      "crc16": "0x513B",
+      "crc16_bytes_le_hex": "3b51",
+      "pre_cobs_hex": "021129000190013b51",
+      "cobs_hex": "04021129060190013b51",
+      "wire_hex": "04021129060190013b5100"
+    },
+    {
+      "name": "CMD_HORN_OFF",
+      "description": "v2.4 horn off (release)",
+      "msg_id": 17,
+      "msg_name": "CMD_HORN",
+      "seq": 42,
+      "payload_len": 3,
+      "payload_hex": "000000",
+      "crc16": "0x8013",
+      "crc16_bytes_le_hex": "1380",
+      "pre_cobs_hex": "02112a000000001380",
+      "cobs_hex": "0402112a010101031380",
+      "wire_hex": "0402112a01010103138000"
     }
   ]
 }

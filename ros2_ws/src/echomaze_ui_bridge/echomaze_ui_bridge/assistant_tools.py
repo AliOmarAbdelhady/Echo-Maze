@@ -239,8 +239,8 @@ class ToolExecutor:
             )
         if not self.state.armed:
             raise ToolError(
-                bi("Motors are disarmed.", "المحركات مفصولة (DISARMED)."),
-                bi("Say 'arm' and confirm, or press ARM MOTORS.", "قل «تسليح» ثم أكّد، أو اضغط زر التسليح."),
+                bi("The car is not ready yet: it arms by itself as soon as it is connected.", "السيارة ليست جاهزة بعد: تتسلّح تلقائيًا فور اتصالها."),
+                bi("Check that the car is switched on, then try again in a second.", "تأكد أن السيارة مشغّلة، ثم حاول مرة أخرى بعد ثانية."),
                 code="not_armed",
             )
         if self._human_lease_active():
@@ -305,8 +305,8 @@ class ToolExecutor:
                       + "، فلم أعد أعرف اتجاهي. لن أبدأ أي نمط ذاتي قبل أن توضعني من جديد.")
             return ToolError(
                 bi(why, why_ar),
-                bi("Say 'recover', or place the robot with the Recover panel (DISARM -> PLACE ROBOT -> ARM).",
-                   "قل «استعادة»، أو ضع الروبوت من لوحة الاستعادة (فصل ← ضع الروبوت ← تسليح)."),
+                bi("Say 'recover', or tap the car's square under Place the car (tap again to turn it), then SET CAR HERE.",
+                   "قل «استعادة»، أو انقر مربع السيارة تحت ضع السيارة (انقر مجددًا لتدويرها)، ثم ضع السيارة هنا."),
                 code="heading_uncertain",
             )
         if "position estimate is now unverified" in m or "position is now uncertain" in m:
@@ -317,13 +317,13 @@ class ToolExecutor:
             return ToolError(
                 bi("I moved, but I can no longer trust my position estimate" + detail + ".",
                    "تحركت، لكن لم أعد أثق بتقدير موقعي" + detail + "."),
-                bi("Say 'recover', or place the robot with the Recover panel (DISARM -> PLACE ROBOT -> ARM), before an autonomous run.",
-                   "قل «استعادة»، أو ضع الروبوت من لوحة الاستعادة (فصل ← ضع الروبوت ← تسليح)، قبل أي نمط ذاتي."),
+                bi("Say 'recover', or tap the car's square under Place the car (tap again to turn it), then SET CAR HERE before an autonomous run.",
+                   "قل «استعادة»، أو انقر مربع السيارة تحت ضع السيارة (انقر مجددًا لتدويرها)، ثم ضع السيارة هنا قبل أي نمط ذاتي."),
                 code="pose_unverified",
             )
         if "not armed" in m or "disarmed" in m:
-            return ToolError(bi("Motors are disarmed.", "المحركات مفصولة."),
-                             bi("Say 'arm' and confirm.", "قل «تسليح» ثم أكّد."), code="not_armed")
+            return ToolError(bi("The car is not ready yet: it arms by itself as soon as it is connected.", "السيارة ليست جاهزة بعد: تتسلّح تلقائيًا فور اتصالها."),
+                             bi("Check that the car is switched on, then try again in a second.", "تأكد أن السيارة مشغّلة، ثم حاول مرة أخرى بعد ثانية."), code="not_armed")
         if "rear" in m or "behind" in m or "back" in m:
             return ToolError(
                 bi("I can't see behind me (no rear sonar) and the map doesn't confirm the cell behind is open.",
@@ -337,7 +337,7 @@ class ToolExecutor:
                              bi("Wait a moment and try again.", "انتظر لحظة ثم أعد المحاولة."), code="scan_stopping")
         if "heading frame" in m or "pitch" in m:
             return ToolError(bi("The brain refused: " + message, "رفض الدماغ: " + message),
-                             bi("Place the robot again (DISARM -> PLACE ROBOT -> ARM).", "أعد وضع الروبوت (فصل ← ضع الروبوت ← تسليح)."),
+                             bi("Place the robot again: tap its square under Place the car, then SET CAR HERE.", "أعد وضع الروبوت: انقر مربعه تحت ضع السيارة، ثم ضع السيارة هنا."),
                              code="brain_refused")
         return None
 
@@ -649,8 +649,8 @@ class ToolExecutor:
         except server.HTTPException as exc:
             detail = str(exc.detail)
             if "ARMED" in detail or "not armed" in detail.lower():
-                raise ToolError(bi(detail, "الروبوت غير مسلّح؛ سلّحه أولاً."),
-                                bi("Say 'arm' and confirm.", "قل «تسليح» ثم أكّد."), code="not_armed") from exc
+                raise ToolError(bi(detail, "السيارة ليست جاهزة بعد: تتسلّح تلقائيًا فور اتصالها."),
+                                bi("Check that the car is switched on, then try again in a second.", "تأكد أن السيارة مشغّلة، ثم حاول مرة أخرى بعد ثانية."), code="not_armed") from exc
             if exc.status_code == 503:
                 raise ToolError(bi(detail, f"الدماغ غير متاح: {detail}"),
                                 bi("Check that the brain node is running.", "تأكد من عمل عقدة الدماغ."), code="brain_absent") from exc

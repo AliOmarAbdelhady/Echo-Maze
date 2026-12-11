@@ -114,7 +114,7 @@ def test_escape_single_dropout_is_not_an_exit():
 
 
 def test_escape_with_none_observations_confirms_exit():
-    """Ultrasonic echo timeout into open space yields None walls; navigator must record OPEN and confirm exit."""
+    """Repeated no-echo may confirm an exit candidate but remains UNKNOWN map evidence."""
     gt = generate_perfect_maze(4, 4, seed=11)
     nav = Navigator(MazeMap(4, 4, known_border=False), NavMode.ESCAPE, Pose(3, 3, Direction.EAST),
                     exit_confirmations=2)
@@ -124,7 +124,7 @@ def test_escape_with_none_observations_confirms_exit():
     act1 = nav.step(obs1)
     assert nav.confirmed_exits() == []
     assert nav.wants_reobserve and act1.primitive == Primitive.HALT
-    assert nav.map.get_wall_state(3, 3, Direction.NORTH) == WallState.OPEN
+    assert nav.map.get_wall_state(3, 3, Direction.NORTH) == WallState.UNKNOWN
 
     # Second fresh observation confirms exit
     obs2 = CellObservation(walls={"L": None, "F": True, "R": False}, pose=None, confidence=1.0)
@@ -259,7 +259,8 @@ def _run_turn_failures(gt, nav, rng, fail_prob, fail_fwd=False):
 def test_failed_turn_retried_once_and_belief_never_advances():
     # robot faces EAST at (0,0); goal straight north is open optimistically -> first move is a turn
     gt = generate_perfect_maze(4, 4, seed=2)
-    nav = Navigator(MazeMap(4, 4), NavMode.A_TO_B, Pose(0, 0, Direction.EAST), goal_cells=[(3, 0)])
+    nav = Navigator(MazeMap(4, 4), NavMode.A_TO_B, Pose(0, 0, Direction.EAST),
+                    goal_cells=[(3, 0)], max_failures=2)
     obs = simulate_observation(gt, nav.pose)
     obs.pose = nav.pose
     first = nav.step(obs)
@@ -276,9 +277,66 @@ def test_failed_turn_retried_once_and_belief_never_advances():
     assert nav.step(obs).primitive == Primitive.HALT   # stays stopped
 
 
+def test_two_transient_turn_failures_use_bounded_recovery_not_fault():
+    """Two motor timeouts are recoverable after stationary heading re-senses.
+
+    Regression: the old two-attempt limit made the benchmark and real missions end
+    immediately even though neither failure changed the measured pose.
+    """
+    nav = Navigator(MazeMap(4, 4), NavMode.A_TO_B,
+                    Pose(0, 0, Direction.EAST), goal_cells=[(3, 0)])
+    obs = CellObservation(
+        walls={"L": False, "F": True, "R": True},
+        heading=Direction.EAST,
+    )
+    action = nav.step(obs)
+    assert action.primitive == Primitive.TURN_L90
+    for _ in range(2):
+        nav.commit(action, False, reason="TIMEOUT")
+        assert nav.status == NavStatus.NAVIGATING
+        action = nav.step(obs)
+        assert action.primitive == Primitive.TURN_L90
+    nav.commit(action, True)
+    assert nav.pose == Pose(0, 0, Direction.NORTH)
+
+
+def test_fresh_front_wall_outvotes_one_bad_side_open_before_fwd():
+    """Never translate when the final stationary front look reports a wall.
+
+    A single flipped side class first marks the north edge OPEN.  Once facing north,
+    the fresh front WALL must make flood-fill re-plan instead of commanding FWD.
+    """
+    maze = MazeMap(3, 3, known_border=False)
+    maze.add_wall_evidence(0, 1, Direction.NORTH, False, weight=2)
+    nav = Navigator(maze, NavMode.A_TO_B,
+                    Pose(0, 1, Direction.NORTH), goal_cells=[(2, 1)])
+    action = nav.step(CellObservation(
+        walls={"L": True, "F": True, "R": True},
+        heading=Direction.NORTH,
+    ))
+    assert maze.get_wall_state(0, 1, Direction.NORTH) == WallState.UNKNOWN
+    assert action.primitive != Primitive.FWD_CELL
+    assert nav.wants_reobserve
+    action = nav.step(CellObservation(
+        walls={"L": True, "F": True, "R": True},
+        heading=Direction.NORTH,
+    ))
+    assert action.primitive != Primitive.FWD_CELL
+    assert nav.status != NavStatus.LOST
+    action = nav.step(CellObservation(
+        walls={"L": True, "F": True, "R": True},
+        heading=Direction.NORTH,
+    ))
+    # Terminal recovery may demote the soft WALL back to UNKNOWN for another
+    # route search, but the fresh-front gate must still refuse this edge.
+    assert maze.get_wall_state(0, 1, Direction.NORTH) != WallState.OPEN
+    assert action.primitive != Primitive.FWD_CELL
+
+
 def test_failed_fwd_retried_once_then_faults_ambiguous():
     gt = generate_perfect_maze(4, 4, seed=2)
-    nav = Navigator(MazeMap(4, 4), NavMode.A_TO_B, Pose(0, 0, Direction.NORTH), goal_cells=[(3, 0)])
+    nav = Navigator(MazeMap(4, 4), NavMode.A_TO_B, Pose(0, 0, Direction.NORTH),
+                    goal_cells=[(3, 0)], max_failures=2)
     obs = simulate_observation(gt, nav.pose)
     act = nav.step(obs)
     if act.primitive != Primitive.FWD_CELL:
@@ -311,13 +369,137 @@ def test_failed_fwd_uses_evidence_to_detect_it_actually_moved():
             wa = simulate_observation(gt, a).walls
             wb = simulate_observation(gt, b).walls
             if wa != wb:
-                nav = Navigator(m, NavMode.A_TO_B, a, goal_cells=[(4, 4)] if (r0, c0) != (4, 4) else [(0, 0)])
+                nav = Navigator(m, NavMode.A_TO_B, a,
+                                goal_cells=[(4, 4)] if (r0, c0) != (4, 4) else [(0, 0)])
+                ub = nav._score(b, wb)
+                utility = ub[0] - 3 * ub[1]
+                if any(
+                    (r, c) != (b.r, b.c)
+                    and (lambda s: s[0] - 3 * s[1])(
+                        nav._score(Pose(r, c, b.heading), wb)) >= utility
+                    for r in range(5) for c in range(5)
+                ):
+                    continue
                 nav.step(CellObservation(walls=wa))
                 nav.commit(PlannedAction(Primitive.FWD_CELL), False, reason="TIMEOUT", reason_code=2)
-                nav.step(CellObservation(walls=wb))   # re-sense shows the NEW cell's walls
+                nav.step(CellObservation(walls=wb))   # first matching look is only a hypothesis
+                assert nav.pose == a
+                nav.step(CellObservation(walls=wb))   # independent repeat confirms the NEW cell
                 assert nav.pose == b, "belief should follow the evidence: the robot did move"
                 return
     pytest.skip("no discriminating cell pair")
+
+
+def test_unmeasured_failed_fwd_does_not_advance_on_one_noisy_pattern():
+    """Unknown-map recovery never promotes a new cell from one wall pattern."""
+    nav = Navigator(MazeMap(4, 4, known_border=False), NavMode.A_TO_B,
+                    Pose(1, 1, Direction.NORTH), goal_cells=[(3, 1)])
+    nav.step(CellObservation(walls={"L": True, "F": False, "R": False}))
+    nav.commit(PlannedAction(Primitive.FWD_CELL), False,
+               reason="TIMEOUT", reason_code=2)
+    nav.step(CellObservation(walls={"L": False, "F": True, "R": True}))
+    assert nav.pose == Pose(1, 1, Direction.NORTH)
+
+
+def test_ambiguous_failed_fwd_lost_discards_soft_misassigned_map_evidence():
+    """Two equally matching cells stop safely and cannot leave a soft wrong edge."""
+    maze = MazeMap(3, 3, known_border=False)
+    maze.set_wall(0, 0, Direction.NORTH, WallState.OPEN)
+    maze.set_wall(1, 0, Direction.NORTH, WallState.WALL)
+    maze.set_wall(1, 1, Direction.NORTH, WallState.WALL)
+    maze.add_wall_evidence(2, 2, Direction.WEST, False, weight=2)
+    nav = Navigator(maze, NavMode.A_TO_B, Pose(0, 0, Direction.NORTH), goal_cells=[(2, 2)])
+    nav.commit(PlannedAction(Primitive.FWD_CELL), False, reason="TIMEOUT")
+    look = CellObservation(walls={"L": None, "F": True, "R": None})
+    nav.step(look)
+    nav.step(look)
+    assert nav.status == NavStatus.LOST
+    assert maze.get_wall_state(2, 2, Direction.WEST) == WallState.UNKNOWN
+
+
+def test_unreachable_clears_single_look_walls_and_replans_once():
+    """Several soft sonar WALL votes cannot permanently seal an unknown maze."""
+    maze = MazeMap(3, 3, known_border=False)
+    for direction in Direction:
+        maze.add_wall_evidence(1, 1, direction, True, weight=6)
+    nav = Navigator(maze, NavMode.A_TO_B,
+                    Pose(1, 1, Direction.NORTH), goal_cells=[(2, 2)])
+    action = nav._descend((1, 1), {(2, 2)}, NavStatus.UNREACHABLE)
+    assert nav.status == NavStatus.NAVIGATING
+    assert action.primitive != Primitive.HALT
+    assert nav._weak_wall_recoveries == 1
+    # New noisy evidence may seal the maze later in the mission. Recovery is
+    # repeatable but bounded by the primitive recovery budget.
+    for direction in Direction:
+        maze.add_wall_evidence(1, 1, direction, True, weight=6)
+    nav._descend((1, 1), {(2, 2)}, NavStatus.UNREACHABLE)
+    assert nav.status == NavStatus.NAVIGATING
+    assert nav._weak_wall_recoveries == 2
+
+
+def test_border_wall_evidence_can_be_reopened_by_later_open_looks():
+    """A noisy border WALL is a reversible posterior, not a 20-vote lock."""
+    maze = MazeMap(3, 3, known_border=False)
+    nav = Navigator(maze, NavMode.ESCAPE, Pose(1, 0, Direction.NORTH),
+                    exit_confirmations=2)
+    nav._record_exit_evidence(CellObservation(walls={"L": True}))
+    assert maze.get_wall_state(1, 0, Direction.WEST) == WallState.WALL
+    nav._record_exit_evidence(CellObservation(walls={"L": False}))
+    assert maze.get_wall_state(1, 0, Direction.WEST) == WallState.UNKNOWN
+    nav._record_exit_evidence(CellObservation(walls={"L": False}))
+    assert maze.get_wall_state(1, 0, Direction.WEST) == WallState.OPEN
+    assert (1, 0, Direction.WEST) in nav.confirmed_exits()
+
+
+def test_escape_faces_rear_border_candidate_before_reobserving():
+    """A one-look exit candidate behind L/F/R must not cause an infinite HALT loop."""
+    nav = Navigator(MazeMap(3, 3, known_border=False), NavMode.ESCAPE,
+                    Pose(0, 2, Direction.WEST), exit_confirmations=2)
+    nav._exit_seen[(0, 2, Direction.EAST)] = 1
+    action = nav._step_escape((0, 2))
+    assert action.primitive == Primitive.TURN_180
+
+
+def test_one_contradictory_wall_pattern_gets_stationary_recheck():
+    """Repeated local wall patterns cannot translate a physically anchored pose."""
+    maze = MazeMap(3, 3)
+    pose = Pose(1, 1, Direction.NORTH)
+    for direction in (Direction.WEST, Direction.NORTH, Direction.EAST):
+        maze.set_wall(1, 1, direction, WallState.WALL)
+    nav = Navigator(maze, NavMode.A_TO_B, pose, goal_cells=[(2, 2)])
+    action = nav.step(CellObservation(walls={"L": False, "F": False, "R": False}))
+    assert action.primitive == Primitive.HALT and nav.wants_reobserve
+    assert nav.status == NavStatus.NAVIGATING
+    nav.step(CellObservation(walls={"L": False, "F": False, "R": False}))
+    assert nav.pose == pose
+    assert nav.status != NavStatus.LOST
+
+
+def test_out_of_grid_a_to_b_pose_fails_closed_without_map_indexing():
+    """A partial-scan handoff outside the grid must never raise IndexError."""
+    nav = Navigator(MazeMap(3, 3, known_border=False), NavMode.A_TO_B,
+                    Pose(-1, 1, Direction.NORTH), goal_cells=[(1, 1)])
+    action = nav.step(CellObservation(walls={"L": False, "F": False, "R": False},
+                                      heading=Direction.NORTH))
+    assert action.primitive == Primitive.HALT
+    assert nav.status == NavStatus.LOST
+    assert "outside" in nav.fault_reason
+
+
+def test_repeated_goal_wall_contradiction_never_claims_arrival_without_evidence():
+    """Contradictory goal evidence must not be turned into a false ARRIVED."""
+    maze = MazeMap(3, 3)
+    goal_pose = Pose(1, 1, Direction.NORTH)
+    for direction in (Direction.WEST, Direction.NORTH, Direction.EAST):
+        maze.set_wall(1, 1, direction, WallState.WALL)
+    nav = Navigator(maze, NavMode.A_TO_B, goal_pose, goal_cells=[(1, 1)])
+    contradictory = CellObservation(walls={"L": False, "F": False, "R": False},
+                                    heading=Direction.NORTH)
+    for _ in range(4):
+        nav.step(contradictory)
+        if nav.done:
+            break
+    assert nav.status != NavStatus.ARRIVED
 
 
 def test_obstacle_blocked_fwd_adds_wall_evidence_and_replans_without_fault():
@@ -407,6 +589,18 @@ def test_offset_start_false_block_never_walls_off_the_corridor():
     assert not nav.done and nav.pose == Pose(0, 0, Direction.NORTH)
     assert m.get_wall_state(0, 0, Direction.NORTH) == WallState.UNKNOWN   # the probed edge: open
     assert m.get_wall_state(1, 0, Direction.NORTH) == WallState.UNKNOWN   # no vote anywhere
+
+
+def test_failed_fwd_larger_post_range_is_zero_travel_not_missing_evidence():
+    """Independent range noise cannot turn impossible negative travel into pose drift."""
+    m = MazeMap(4, 4, known_border=False)
+    nav = Navigator(m, NavMode.ESCAPE, Pose(1, 1, Direction.NORTH))
+    nav.step(CellObservation(walls={"L": True, "F": False, "R": True}))
+    nav.commit(PlannedAction(Primitive.FWD_CELL), False,
+               pre_front_mm=795.0, post_front_mm=825.0)
+    assert nav.pose == Pose(1, 1, Direction.NORTH)
+    assert nav.needs_resync
+    assert not nav._fwd_hyp
 
 
 def test_obstacle_blocked_fwd_with_interior_blocker_adds_no_wall_evidence():
@@ -518,10 +712,8 @@ def test_blocked_fwd_map_bands_decide_same_cell_without_pre_reading():
 
 
 def test_blocked_fwd_map_bands_decide_advance_without_pre_reading():
-    """Same dead-end map, post = 167 mm: matches ONLY the one-cell-on band [50 +- 180]:
-    the belief advances one cell (the s_mix_run1 geometry, decided from the post reading
-    alone because the pre reading was lost)."""
-    m = MazeMap(4, 4)
+    """Post-only evidence keeps two cells until two fresh looks prove the advance."""
+    m = MazeMap(4, 4, known_border=False)
     m.set_wall(0, 0, Direction.NORTH, WallState.OPEN)
     m.set_wall(1, 0, Direction.NORTH, WallState.WALL)
     nav = Navigator(m, NavMode.A_TO_B, Pose(0, 0, Direction.NORTH), goal_cells=[(3, 3)])
@@ -529,8 +721,29 @@ def test_blocked_fwd_map_bands_decide_advance_without_pre_reading():
     act = PlannedAction(Primitive.FWD_CELL, 1)
     nav.commit(act, False, reason="OBSTACLE", reason_code=1,
                post_front_mm=167.0, cell_pitch_mm=365.0)
-    assert not nav.done and nav.pose == Pose(1, 0, Direction.NORTH)
-    assert nav.partial_travel["map_band"] == 1 and nav.partial_travel["advanced"] == 1
+    assert not nav.done and nav.pose == Pose(0, 0, Direction.NORTH)
+    before = m.get_stats()
+    look = CellObservation(walls={"L": None, "F": True, "R": None})
+    assert nav.step(look).primitive == Primitive.HALT
+    assert nav.pose == Pose(0, 0, Direction.NORTH) and m.get_stats() == before
+    nav.step(look)
+    assert nav.pose == Pose(1, 0, Direction.NORTH)
+    assert nav.partial_travel["map_band"] == 1
+
+
+def test_post_only_advance_band_can_resolve_to_no_motion_without_map_error():
+    """A wrong post-only band is reversed by a fresh same-cell wall pattern."""
+    m = MazeMap(4, 4)
+    m.set_wall(0, 0, Direction.NORTH, WallState.OPEN)
+    m.set_wall(1, 0, Direction.NORTH, WallState.WALL)
+    nav = Navigator(m, NavMode.A_TO_B, Pose(0, 0, Direction.NORTH), goal_cells=[(3, 3)])
+    nav.step(CellObservation(walls={"L": None, "F": False, "R": None}))
+    nav.commit(PlannedAction(Primitive.FWD_CELL), False, reason="OBSTACLE", reason_code=1,
+               post_front_mm=167.0, cell_pitch_mm=365.0)
+    nav.step(CellObservation(walls={"L": None, "F": False, "R": None}))
+    assert nav.pose == Pose(0, 0, Direction.NORTH)
+    assert not nav._fwd_hyp and nav.status == NavStatus.NAVIGATING
+    assert m.get_wall_state(0, 0, Direction.NORTH) == WallState.OPEN
 
 
 def test_blocked_fwd_map_bands_gap_makes_no_statement_and_never_faults():
@@ -996,3 +1209,38 @@ def test_a_to_b_unverified_fwd_exceeding_limit_faults():
     nav.step(obs)
     assert nav.status == NavStatus.FAULT
     assert "position estimated" in nav.fault_reason or "travel unverified" in nav.fault_reason.lower()
+
+
+def test_repeated_zero_travel_block_closes_the_edge_and_replans():
+    """Owner report 2026-12-09 (real car, Escape): the map believed the edge ahead OPEN, but a wall stood 113 mm in
+    front. Every FWD_CELL was refused with zero travel and the planner re-commanded the same FWD until the run
+    faulted, the web showing 'running' while the car stood still. Two zero-travel blocks with the blocker inside
+    the cell close the edge (outvoting the stale OPEN) and the planner takes another route."""
+    m = MazeMap(4, 4)
+    for _ in range(3):
+        m.add_wall_evidence(1, 1, Direction.EAST, False, weight=2)          # stale belief: strongly OPEN
+    assert m.get_wall_state(1, 1, Direction.EAST) == WallState.OPEN
+    nav = Navigator(m, NavMode.A_TO_B, Pose(1, 1, Direction.EAST), goal_cells=[(1, 3)])
+    nav.pose_provisional = True                                              # as on the car: pose not certain
+    fwd = PlannedAction(Primitive.FWD_CELL, 1)
+    nav.commit(fwd, False, reason="OBSTACLE", reason_code=1, pre_front_mm=113.0, post_front_mm=113.0,
+               cell_pitch_mm=365.0)
+    assert m.get_wall_state(1, 1, Direction.EAST) == WallState.OPEN         # one block: not yet
+    nav.commit(fwd, False, reason="OBSTACLE", reason_code=1, pre_front_mm=113.0, post_front_mm=113.0,
+               cell_pitch_mm=365.0)
+    assert m.get_wall_state(1, 1, Direction.EAST) == WallState.WALL         # second block: the world wins
+    assert not nav.done and nav.pose == Pose(1, 1, Direction.EAST)
+    act = nav.step(CellObservation(walls={"L": False, "F": True, "R": False}, heading=Direction.EAST))
+    assert act.primitive != Primitive.FWD_CELL                               # it turns to another route
+
+
+def test_offset_start_blocks_beyond_the_cell_never_close_the_edge():
+    """The soak-seed-51 geometry (blocker at 328 mm = the next cell's far wall past an open edge) repeated:
+    still never a wall, however often it repeats."""
+    m = MazeMap(4, 4, known_border=False)
+    nav = Navigator(m, NavMode.ESCAPE, Pose(0, 0, Direction.NORTH))
+    nav.step(CellObservation(walls={"L": False, "F": None, "R": False}))
+    for _ in range(3):
+        nav.commit(PlannedAction(Primitive.FWD_CELL, 1), False, reason="OBSTACLE", reason_code=1,
+                   pre_front_mm=328.0, post_front_mm=328.0, cell_pitch_mm=365.0)
+    assert m.get_wall_state(0, 0, Direction.NORTH) == WallState.UNKNOWN

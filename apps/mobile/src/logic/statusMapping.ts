@@ -41,6 +41,10 @@ export interface StatusInput {
   selectedCell?: { row: number; col: number } | null;
   hasPlacedRobot?: boolean;
   scan?: ScanProgress | null;
+  /** Live sonar distances (mm, 0 = no echo) for the 'no maze around the car' hint. */
+  sonarMm?: SonarSnapshot | null;
+  /** True after a FAULT_LINK was cleared by DISARM, until the next ARM. */
+  postLinkDisarm?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -58,7 +62,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Emergency Stop Active',
       description: 'Emergency stop is on. The motors are cut for safety.',
-      nextAction: 'Press Recover to clear the latch, reposition the robot, and re-arm.',
+      nextAction: 'Tap a mission to continue from here, or place the car again if you moved it.',
     },
   },
   {
@@ -66,7 +70,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'No Exit Found',
       description: 'The robot checked the maze border it could reach and every edge there has a wall, so no way out was found.',
-      nextAction: 'Press Recover to reposition the robot, or restart with a maze that has an exit.',
+      nextAction: 'Place the car again, or use a maze that has an exit.',
     },
   },
   {
@@ -74,7 +78,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Target Unreachable',
       description: 'The walls the robot has confirmed block every path to the chosen target cell.',
-      nextAction: 'Pick a different target cell on the map, or press Recover.',
+      nextAction: 'Pick a different target cell on the map, or place the car again.',
     },
   },
   {
@@ -82,7 +86,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Connection Lost',
       description: 'The robot stopped hearing from the controller and cut the motors for safety.',
-      nextAction: 'Check that the stack is running, then press Recover and re-arm.',
+      nextAction: 'The car continues by itself when the link is back. Check that the laptop stack is running.',
     },
   },
   {
@@ -90,7 +94,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Exit Not Confirmed',
       description: 'A gap was found, but the side sensors did not confirm open space outside the maze, so the robot did not drive out.',
-      nextAction: 'Press Recover to reposition the robot and try Escape again.',
+      nextAction: 'Place the car again and try Escape.',
     },
   },
   {
@@ -98,7 +102,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Arrival Not Confirmed',
       description: 'At the goal cell, the walls the robot sees do not match its map, so arrival could not be confirmed.',
-      nextAction: 'Press Recover to reposition, then pick the target again.',
+      nextAction: 'Place the car again, then pick the target.',
     },
   },
   {
@@ -106,7 +110,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Position Lost',
       description: 'The robot\u2019s sensor readings no longer match any cell it knows, so it stopped instead of guessing.',
-      nextAction: 'Press Recover to say where the robot is, then re-arm.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
     },
   },
   {
@@ -114,7 +118,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Position Uncertain',
       description: 'The distance measurements do not agree with the robot\u2019s map, so it stopped rather than guess its cell.',
-      nextAction: 'Press Recover to reposition the robot, then re-arm.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
     },
   },
   {
@@ -122,23 +126,39 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Position Reference Invalid',
       description: 'The robot was already armed when its brain started, so the map\u2019s heading reference is unknown.',
-      nextAction: 'Press Recover (DISARM \u2192 place robot \u2192 ARM) to set the heading reference.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
+    },
+  },
+  {
+    how: 'prefix', needle: "the car's facing is unknown",
+    wording: {
+      headline: 'Position Reference Invalid',
+      description: 'The robot was already armed when its brain started, so the map\u2019s heading reference is unknown.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
     },
   },
   {
     how: 'prefix', needle: 'heading frame reset',
     wording: {
       headline: 'Position Reference Reset',
-      description: 'A fresh DISARM\u2192ARM reset the heading reference, so the robot no longer knows which way it faces on the map.',
-      nextAction: 'Press Recover to confirm where the robot is, then re-arm.',
+      description: 'The car was restarted, so it no longer knows which way it faces on the map.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
+    },
+  },
+  {
+    how: 'prefix', needle: "the car restarted",
+    wording: {
+      headline: 'Position Reference Reset',
+      description: 'The car was restarted, so it no longer knows which way it faces on the map.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
     },
   },
   {
     how: 'prefix', needle: 'waiting for DISARMED state before first ARM',
     wording: {
       headline: 'Waiting for First Arm',
-      description: 'The robot must be disarmed once so the first ARM can set the heading reference.',
-      nextAction: 'Press DISARM, then place the robot, then ARM.',
+      description: 'The car must stop once so it can learn which way it faces.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
     },
   },
   {
@@ -146,7 +166,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Sensors Not Responding',
       description: 'No fresh sonar observation arrived after the last move (sensor or link problem).',
-      nextAction: 'Press Recover to reposition; if it repeats, restart the stack.',
+      nextAction: 'Place the car again; if it repeats, restart the stack.',
     },
   },
   {
@@ -154,7 +174,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Sensors Not Responding',
       description: 'No fresh sonar observation arrived to confirm the robot\u2019s position.',
-      nextAction: 'Press Recover to reposition; if it repeats, restart the stack.',
+      nextAction: 'Place the car again; if it repeats, restart the stack.',
     },
   },
   {
@@ -162,7 +182,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Sensors Not Responding',
       description: 'After a failed move, no fresh sonar observation arrived, so the robot stopped for safety.',
-      nextAction: 'Press Recover to reposition the robot, then re-arm.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
     },
   },
   {
@@ -170,15 +190,15 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Path Blocked',
       description: 'Something blocks the road ahead: forward moves were refused several times in a row.',
-      nextAction: 'Press Recover to reposition, or drive away manually with the arrows.',
+      nextAction: 'Place the car again, or drive away with the arrows.',
     },
   },
   {
-    how: 'contains', needle: 'failed twice',
+    how: 'contains', needle: 'failed ',
     wording: {
-      headline: 'Move Failed Twice',
-      description: 'A move or turn command failed twice in a row, so the robot stopped safely.',
-      nextAction: 'Press Recover to reposition, then try again.',
+      headline: 'Move Failed Repeatedly',
+      description: 'A move or turn still failed after the robot stopped, re-sensed, and retried up to four times.',
+      nextAction: 'Place the car again, then try again.',
     },
   },
   {
@@ -186,7 +206,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Traction Lost',
       description: 'Wheel slip was detected on the surface.',
-      nextAction: 'Check the wheels/surface, then press Recover to resume.',
+      nextAction: 'Check the wheels and the floor, then pick a mission again.',
     },
   },
   {
@@ -194,7 +214,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     wording: {
       headline: 'Sensor Alert',
       description: 'An ultrasonic sensor problem stopped the robot.',
-      nextAction: 'Check the front/side sensor clearance, then press Recover.',
+      nextAction: 'Check the front and side sensor clearance, then pick a mission again.',
     },
   },
 ];
@@ -205,7 +225,7 @@ export function describeFaultReason(reason: string): FaultWording {
     return {
       headline: 'Robot Stopped',
       description: 'The robot stopped for safety.',
-      nextAction: 'Press Recover to reposition and re-arm.',
+      nextAction: 'Place the car again (tap its square), then pick a mission.',
     };
   }
   for (const m of FAULT_REASON_MAPPINGS) {
@@ -217,8 +237,32 @@ export function describeFaultReason(reason: string): FaultWording {
   return {
     headline: 'Robot Faulted',
     description: `The robot stopped for safety. Technical reason: "${r}"`,
-    nextAction: 'Press Recover to reposition and re-arm.',
+    nextAction: 'Place the car again (tap its square), then pick a mission.',
   };
+}
+
+export function describeScanIncompleteReason(reason?: string | null): string {
+  const r = (reason || '').toLowerCase();
+  if (/markov|position uncertain|disconnected|demotion|uncertain position/.test(r)) {
+    return 'The robot could not confirm which cell it is in, so it parked safely.';
+  }
+  if (/turn failed/.test(r)) return 'The scan could not complete a turn even after gyro-based recovery attempts.';
+  if (/front blanking|no fresh|no cell_obs|sensor/.test(r)) return 'The scan stopped because fresh sonar data did not arrive.';
+  if (/blocked/.test(r)) return 'The scan found an unexpected obstacle on an edge it had believed was open.';
+  return 'Some maze edges are still unconfirmed, so the saved map is incomplete.';
+}
+
+// "No maze around the car" (2026-12-08, real car in an open room): when a scan stops or faults
+// because the robot cannot place itself, and no sonar sees anything within two maze cells, say
+// plainly that there is no maze instead of the technical localisation reason. Text only: it never
+// blocks driving. Every sensor must have measured something (> 0 = echo, 0/absent = no echo).
+export const NO_MAZE_RANGE_MM = 730; // 2 x 365 mm cell pitch (hardware/MAZE.md)
+export interface SonarSnapshot { front?: number | null; left?: number | null; right?: number | null }
+export function noMazeAroundCar(s?: SonarSnapshot | null): boolean {
+  if (!s) return false;
+  const vals = [s.front, s.left, s.right];
+  if (vals.some((v) => v === undefined)) return false;
+  return vals.every((v) => v === null || v === 0 || (typeof v === 'number' && v > NO_MAZE_RANGE_MM));
 }
 
 export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
@@ -234,21 +278,71 @@ export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
     selectedCell = null,
     hasPlacedRobot = false,
     scan = null,
+    sonarMm = null,
+    postLinkDisarm = false,
   } = input;
 
   const stateUpper = (robotState || 'DISARMED').toUpperCase();
   const stageUpper = (stage || 'IDLE').toUpperCase();
   const modeUpper = (mode || 'MANUAL').toUpperCase();
 
+  // 0. Auto-resume after a link drop (owner decision 2026-12-09): the brain re-arms and continues by itself.
+  //    E-STOP always wins over it. Mirrors apps/web/src/statusMapping.ts.
+  if (stageUpper === 'RECONNECTING' && stateUpper !== 'FAULT_ESTOP') {
+    return {
+      severity: 'warning',
+      headline: 'Reconnecting...',
+      description: 'The link dropped during the mission. The car remembers where it is and continues by itself.',
+      nextAction: 'Wait a moment. Press E-STOP to cancel.',
+      requiresRecover: false,
+      isEstopLatched: false,
+    };
+  }
+
+  if (stateUpper === 'FAULT_LINK') {
+    return {
+      severity: 'danger',
+      headline: 'Connection lost',
+      description: 'The car lost the laptop link and stopped. It remembers where it is.',
+      nextAction: 'It continues by itself when the link is back. Or tap a mission to continue now.',
+      requiresRecover: true,
+      isEstopLatched: false,
+    };
+  }
+
   // 1. Emergency Stop Latched (Highest Priority)
   if (stateUpper === 'FAULT_ESTOP' || (faultMask & 0x01) !== 0 && stateUpper !== 'ARMED') {
     return {
       severity: 'danger',
       headline: 'Emergency Stop Active',
-      description: 'Emergency stop is on. Press Recover to continue.',
-      nextAction: 'Press Recover to clear the safety latch, reposition, and re-arm.',
+      description: 'Emergency stop is on. The motors are off.',
+      nextAction: 'Tap a mission to continue from here, or place the car again if you moved it.',
       requiresRecover: true,
       isEstopLatched: true,
+    };
+  }
+
+  if (stateUpper === 'FAULT_SENSOR') {
+    return {
+      severity: 'danger',
+      headline: 'Sensor or battery safety fault',
+      description: 'The firmware stopped the motors because a sensor failed or battery voltage reached the safety cut-off.',
+      nextAction: 'Check the sonar readings and the battery, then pick a mission again.',
+      requiresRecover: true,
+      isEstopLatched: false,
+    };
+  }
+
+  // 1b. Scan stopped / faulted for lack of position AND nothing within two cells: no maze here.
+  if ((stageUpper === 'SCAN_INCOMPLETE' || stageUpper === 'FAULT') && !/link/i.test(faultReason)
+      && noMazeAroundCar(sonarMm)) {
+    return {
+      severity: 'warning',
+      headline: 'No maze detected',
+      description: 'No maze walls detected around the car: no sensor sees a wall within 73 cm. The car stopped safely.',
+      nextAction: 'Put the car inside the maze and tap its square.',
+      requiresRecover: true,
+      isEstopLatched: false,
     };
   }
 
@@ -271,7 +365,7 @@ export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
       severity: 'danger',
       headline: 'Sensor Alert',
       description: 'Stopped: Ultrasonic sensor timeout or bad readings.',
-      nextAction: 'Check front/side sensor clearance and press Recover.',
+      nextAction: 'Check the front and side sensor clearance, then pick a mission again.',
       requiresRecover: true,
       isEstopLatched: false,
     };
@@ -279,6 +373,16 @@ export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
 
   // 3. Disarmed States
   if (stateUpper === 'DISARMED') {
+    if (postLinkDisarm) {
+      return {
+        severity: 'warning',
+        headline: 'Keep the car still',
+        description: 'The link fault is cleared. The gyro is recalibrating while the car is still.',
+        nextAction: 'Do not touch the car for 2 seconds, then pick a mission.',
+        requiresRecover: false,
+        isEstopLatched: false,
+      };
+    }
     if (stageUpper === 'SCAN_COMPLETE') {
       const walls = scan?.wall_edges ?? 0;
       return {
@@ -294,8 +398,8 @@ export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
       return {
         severity: 'warning',
         headline: 'Scan incomplete',
-        description: scan?.reason || 'Scan stopped before all frontiers were explored.',
-        nextAction: 'Check robot pose or press Recover.',
+        description: describeScanIncompleteReason(scan?.reason),
+        nextAction: 'Go to a cell or Escape now, or press Scan to start a fresh map.',
         requiresRecover: false,
         isEstopLatched: false,
       };
@@ -303,18 +407,18 @@ export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
     if (!hasPlacedRobot) {
       return {
         severity: 'info',
-        headline: 'Place Robot',
-        description: 'Robot is stopped and disarmed. Place robot in the maze to begin.',
-        nextAction: 'Confirm row, column and facing direction, then click Place Robot.',
+        headline: 'Place the car',
+        description: 'Tap the square where the car stands. Tap it again to turn the arrow to where it faces.',
+        nextAction: 'Tap its square, then SET CAR HERE.',
         requiresRecover: false,
         isEstopLatched: false,
       };
     }
     return {
       severity: 'info',
-      headline: 'Arm Motors',
-      description: 'Robot is positioned. Motors are disarmed for safety.',
-      nextAction: 'Click Arm Motors to enable vehicle motion.',
+      headline: 'Ready',
+      description: 'The car knows where it is and is connecting; it arms by itself.',
+      nextAction: 'Pick a mission: Scan, Go to a cell or Escape.',
       requiresRecover: false,
       isEstopLatched: false,
     };
@@ -338,8 +442,8 @@ export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
       return {
         severity: 'warning',
         headline: 'Scan incomplete',
-        description: scan?.reason || 'Scan stopped before all frontiers were explored.',
-        nextAction: 'Check robot pose or press Recover.',
+        description: describeScanIncompleteReason(scan?.reason),
+        nextAction: 'Go to a cell or Escape now, or press Scan to start a fresh map.',
         requiresRecover: false,
         isEstopLatched: false,
       };
@@ -388,7 +492,7 @@ export function getFriendlyStatus(input: StatusInput): FriendlyStatus {
         severity: 'success',
         headline: 'Escaped!',
         description: 'The robot found the perimeter exit and escaped the maze!',
-        nextAction: 'Mission complete. Disarm motors or choose another target.',
+        nextAction: 'Mission complete. Choose another mission.',
         requiresRecover: false,
         isEstopLatched: false,
       };

@@ -9,17 +9,100 @@ namespace config {
 // Starting values for the v2.2, 35 cm cell, no-encoder robot. Tune these from
 // measured chassis data; no value here is a claim of real-robot calibration.
 // --- Cell geometry (hardware/MAZE.md): 350 mm interior + 15 mm wall = 365 mm pitch ---
+// Wi-Fi transmit power in 0.25 dBm steps (34 = 8.5 dBm, Arduino-ESP32 WIFI_POWER_8_5dBm).
+// The default ~19.5 dBm draws TX current peaks the L298N 78M05 5 V rail cannot hold on battery:
+// the SoftAP came up (boot log stage 6) but was invisible until USB power was added. 8.5 dBm still
+// covers a room. ESP32-WROOM-32 datasheet: supply must deliver >= 500 mA.
+constexpr int8_t WIFI_TX_POWER_QDBM = 34;
+// Settle time between WiFi start and setTxPower (TX power set right after softAP() is ignored on some cores).
+constexpr uint16_t WIFI_TX_POWER_SETTLE_MS = 200;
+
+// --- Gyro zero-rate re-calibration while the motors are off (core/gyro_bias_estimator.h) ---
+// 100 samples = 1 s at the 100 Hz IMU loop. A still car shows ~0.1 deg/s rms noise; handling it
+// by hand gives several deg/s, so a window steadier than 1 deg/s (GYRO_LSB_PER_DPS LSB) is "still".
+constexpr uint16_t GYRO_ZARU_WINDOW_SAMPLES = 100;
+// ZARU also runs while ARMED and idle (core/zaru_gate.h): both motor PWMs must have been zero this
+// long first, so the drivetrain has stopped coasting (TURN_SETTLE_MS 150, FWD_ALIGN_SETTLE_MS 250).
+constexpr uint32_t GYRO_ZARU_ARMED_SETTLE_MS = 500;
+// Yaw-gyro full scale. FS_SEL=1: datasheet +-500 deg/s, 65.5 LSB/(deg/s) (InvenSense PS-MPU-6000A-00 rev 3.4 sec. 6.1;
+// GYRO_CONFIG 0x1B, FS_SEL in bits 4:3, RM-MPU-6000A). FS_SEL=0 (+-250 deg/s) clipped on the real car: the skid-steer
+// pivot runs at PWM 200-255 and this chip's zero-rate offset (~23.5 deg/s, 3079 LSB at FS_SEL=0) leaves only ~226 deg/s
+// of headroom one way. A clipped gyro under-counts the rotation, so the car over-turns (a commanded 90 deg looked like
+// 135 deg in the 2026-12-09 logs: blind/oblique echoes after every R90, exact on the way back).
+constexpr uint8_t GYRO_FS_SEL = 1;
+// MEASURED on this car's chip, not the datasheet 65.5: one full hand-rotation (360 deg against floor tape) read
+// -756.3 deg and +758.8 deg at 65.5 LSB/(deg/s) (2026-12-09, both directions, DISARMED): x2.104, so the chip gives
+// 65.5 * 2.104 = 137.8 LSB/(deg/s) at FS_SEL=1 (not a genuine-spec part: InvenSense allows +-3 %). The operator saw a
+// commanded 90 deg turn end at ~45 deg, the same factor. With it the boot offset is 11.2 deg/s (within the +-20 deg/s
+// ZRO spec; at 65.5 it looked like 23.5). Re-measure with tools/calibrate_gyro_scale.py after replacing the IMU.
+constexpr float GYRO_LSB_PER_DPS = 137.8f;
+constexpr float GYRO_ZARU_MAX_STD_LSB = GYRO_LSB_PER_DPS;   // 1 deg/s
+// |raw| at or above this is treated as clipped (int16 full scale 32767) and logged.
+constexpr int16_t GYRO_CLIP_RAW = 32000;
+// Yaw is integrated over the MEASURED time between gyro reads (core/gyro_integrator.h): a delayed or skipped 10 ms
+// control cycle no longer loses rotation. Gaps longer than this are clamped (a stalled loop, not motion).
+constexpr float GYRO_MAX_DT_S = 0.05f;
+// Scale correction (core/gyro_scale.h): tolerance -3..+3 % per unit (sec. 6.1). GYRO_SCALE_CORRECTION = true /
+// measured rotation from tools/calibrate_gyro_scale.py (hand-rotate N full turns). 1.0 = uncalibrated.
+constexpr float GYRO_SCALE_CORRECTION = 1.0f;
+static_assert(GYRO_SCALE_CORRECTION >= 0.90f && GYRO_SCALE_CORRECTION <= 1.10f,
+              "GYRO_SCALE_CORRECTION outside +-10 %: re-measure (datasheet tolerance is +-3 %, a tilted mount adds a little)");
+// MPU-6050 gyro start-up time is 30 ms (datasheet); skip the first samples after wake-up.
+constexpr uint16_t GYRO_BOOT_SETTLE_MS = 100;
+
 constexpr int16_t CELL_INNER_MM = 350;
 constexpr int16_t CELL_LENGTH_MM = 365;   // centre-to-centre pitch = one FWD_CELL
 constexpr int16_t CHASSIS_LENGTH_MM = 250;
+
+// --- HC-SR04 range Kalman filter (core/range_kalman.h) ---
+// One-line demo rollback. The front channel bypasses this stage while FWD_CELL is
+// moving or aligning, so stopping retains the existing median-only latency.
+constexpr bool SONAR_KALMAN_ENABLE = true;
+// R is variance in mm^2. A 2026-12-09 stationary-car capture of the existing
+// median output measured 0.42 front / 29.73 left / 11.20 right mm^2; these
+// conservative floors (3 mm front, 6 mm sides) cover quantisation, the oblique
+// left wall, and the fact that single echoes are noisier than the median output.
+// Tape calibration 2026-12-09 (logs/calib/sonar_*.csv, Kalman off, 4 distances x 30): within-distance
+// variance front 6.3 / left 0.8 / right 0.1 mm^2 on a bench board, so these floors still bound the
+// in-maze worst case (left 31 mm^2 above). R must be re-measured on the installed car; published R/Q values are setup- and
+// unit-specific (Al Tahtawi: https://journal.ugm.ac.id/ijitee/article/view/36646 ;
+// Setiawan et al.: https://doi.org/10.12928/biste.v5i2.8089).
+constexpr float SONAR_KALMAN_FRONT_R_MM2 = 9.0f;
+constexpr float SONAR_KALMAN_SIDE_R_MM2 = 36.0f;
+constexpr float SONAR_KALMAN_STATIC_Q_MM2 = 1.0f;
+constexpr float SONAR_KALMAN_GATE_NIS = 16.0f;          // 4-sigma scalar gate
+constexpr float SONAR_KALMAN_STEP_AGREE_MM = 25.0f;
+constexpr uint8_t SONAR_KALMAN_STEP_CONFIRMATIONS = 2;
 constexpr int16_t CHASSIS_WIDTH_MM = 150;   // lateral extent (R1 lateral PD target derives from it)
 constexpr int16_t SONAR_FRONT_INSET_MM = 0; // front sonar face behind the bumper (calibrate)
+
+// Per-unit correction applied to every valid raw echo before median/Kalman
+// filtering: true_mm = scale * raw_mm + offset_mm. Measured on the installed car
+// 2026-12-09 with tools/calibrate_sonars.py (logs/calib/sonar_*.csv; fit RMSE front
+// 2.9 / left 4.3 / right 5.0 mm). Coefficients are per unit: recalibrate after
+// re-mounting or replacing a sensor. Method references:
+// https://www.itl.nist.gov/div898/handbook/mpc/section3/mpc366.htm
+// https://jurnal.utu.ac.id/jmekanova/article/viewFile/9333/pdf
+constexpr float SONAR_FRONT_SCALE = 1.07563385f;
+constexpr float SONAR_FRONT_OFFSET_MM = -7.5667f;
+constexpr float SONAR_LEFT_SCALE = 0.90900969f;
+constexpr float SONAR_LEFT_OFFSET_MM = 13.3817f;
+constexpr float SONAR_RIGHT_SCALE = 1.04777678f;
+constexpr float SONAR_RIGHT_OFFSET_MM = -6.0873f;
 
 // --- Forward speed: THE number to calibrate on the real robot ---
 // Measured straight-line speed at CRUISE_PWM and REF_BATTERY_MV (sim: 0.376 mm/ms).
 // CELL_MS is derived from it: new CRUISE_SPEED_MM_S = old * measured_mm / CELL_LENGTH_MM.
 constexpr int16_t CRUISE_PWM = 180;
-constexpr int32_t CRUISE_SPEED_MM_S = 372;
+#ifdef ECHOMAZE_REAL_CAR
+// Real car, measured 2026-12-09 on a fresh pack by the front sonar (flat wall ahead), two FWD_CELL per run:
+//   372 (cruise 971 ms): 150, 163 mm -> mean 156;  160 (cruise 2281 ms): 391, 437 mm -> mean 414.
+// d = v * (T - t0) through both: v = 258 / 1.310 = 197 mm/s, t0 = 0.18 s spin-up. One 365 mm cell needs
+// T = 365 / 197 + 0.18 = 2.03 s, i.e. CRUISE_SPEED_MM_S = 365000 / 2030 = 180 (a timed value, not the true top speed).
+constexpr int32_t CRUISE_SPEED_MM_S = 180;
+#else
+constexpr int32_t CRUISE_SPEED_MM_S = 372;   // simulation plant (0.376 mm/ms)
+#endif
 constexpr uint16_t REF_BATTERY_MV = 7400; // pack voltage when CRUISE_SPEED_MM_S was measured
 constexpr uint32_t CELL_MS =
     (static_cast<uint32_t>(CELL_LENGTH_MM) * 1000u + CRUISE_SPEED_MM_S / 2) / CRUISE_SPEED_MM_S; // 971
@@ -30,7 +113,9 @@ constexpr uint16_t CELL_MS_COMP_MIN_PERMILLE = 850;
 constexpr uint16_t CELL_MS_COMP_MAX_PERMILLE = 1250;
 
 // --- Robust CELL_OBS (median of several sonar cycles at settle) ---
-constexpr uint32_t OBS_SAMPLE_MS = 60;     // spacing between samples (>= one sonar update)
+// Normal F/L/R scheduling produces one independent sample per channel every 180 ms.
+// Sampling cached values faster would falsely count duplicates as independent evidence.
+constexpr uint32_t OBS_SAMPLE_MS = 180;
 constexpr uint8_t OBS_MIN_VALID = 5;       // stop sampling once every side has this many valid readings
 constexpr uint8_t OBS_MAX_SAMPLES = 12;    // hard cap on samples per observation
 constexpr uint8_t OBS_UNKNOWN_BELOW = 3;   // fewer valid readings than this = side UNKNOWN
@@ -87,6 +172,12 @@ constexpr float WALL_YAW_GAIN = 0.25f;
 constexpr int16_t WALL_YAW_MAX_BIAS_CDEG = 800; // ignore wall/gyro disagreement larger than this
 constexpr int16_t WALL_YAW_MAX_TOTAL_CDEG = 500; // total reference shift allowed per primitive
 
+// Motor direction per SIDE (one L298N channel drives both motors of a side in parallel).
+// Set true if that whole side spins backwards on a forward command: same as swapping OUT1/OUT2
+// (left) or OUT3/OUT4 (right). A single motor fighting its partner on the SAME side cannot be fixed
+// here - both share one channel - swap that motor's two leads instead.
+constexpr bool MOTOR_LEFT_INVERTED = false;
+constexpr bool MOTOR_RIGHT_INVERTED = false;
 constexpr int16_t MIN_PWM = 100; // above the simulated TT motor deadband (64)
 
 // --- Front-wall range gating for FWD_CELL ---
@@ -148,10 +239,10 @@ constexpr int16_t FWD_BLIND_FAR_MM = 1500;
 // contained by the brain's confirm stage instead (documented limit).
 constexpr int16_t FWD_CLOSE_BLIND_MM = 250;         // == MANUAL_INVALID_HOLD_MM
 constexpr uint32_t FWD_CLOSE_BLIND_AGE_MS = 3000;
-// Front-sonar cadence while a FWD primitive runs: front is fired every other slot (F L F R). A slot is the
-// echo (25 ms timeout when nothing returns) plus the 30 ms reverberation gap = 55 ms of hardware time; the
-// scheduler runs on the 10 ms control tick, so an all-timeout slot is 60 ms and the worst-case interval
-// between front samples is 2 x 60 = 120 ms (sim sonar_model:=firmware agrees; 80 ms with a 1 m echo).
+// Front-sonar cadence while a FWD primitive runs: front is fired every other slot (F L F R).
+// The HC-SR04 datasheet requires a measurement cycle >60 ms to avoid acoustic overlap; this is
+// enforced between every array trigger, so the front-to-front interval is 2 x 60 = 120 ms.
+// https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf
 // UNMEASURED on the real car - verify in hardware/BRINGUP.md. Without priority (F L R) it is 180 ms.
 constexpr uint32_t FRONT_SENSE_PERIOD_MS = 120;
 // HARD SAFETY FLOOR (independent of obstacle classification): a valid front median below
@@ -222,11 +313,23 @@ constexpr int16_t FWD_ANCHOR_ARM_TRAVEL_MM = 60;
 constexpr int16_t FWD_ANCHOR_MIN_TRAVEL_MM = 225;
 constexpr int16_t SIDE_CENTER_MAX_MM = 220;
 
+#ifdef ECHOMAZE_REAL_CAR
+// Real 4-wheel skid-steer on one L298N (esp32dev build): a pivot drags the wheels sideways,
+// so breakaway needs far more torque than straight driving, and the L298N drops ~2-3 V
+// (Fast Robots lab 4: on-axis turn needed PWM 145 vs ~40-60 straight,
+// https://shaostassen.github.io/ShaoFastRobots/Fast%20Robots%20Stuff/lab-4 ; ST L298 datasheet
+// Vsat up to ~4.9 V total at 2 A). Matches the gateway manual pivot floor (TELEOP_PIVOT_MIN_PWM=200).
+// The sim values below stalled every TURN_L90 on the real car (timeout, no rotation).
+constexpr int16_t TURN_PWM = 255;
+constexpr int16_t TURN_PWM_BREAKAWAY = 200; // minimum PWM to start a pivot from rest
+constexpr int16_t TURN_PWM_FLOOR = 170;     // minimum PWM to keep a pivot moving
+#else
 constexpr int16_t TURN_PWM = 160;
 // Pivot floor, CALIBRATE ON THE REAL ROBOT (hardware/BRINGUP.md). Sim measured
 // breakaway 72 (3/3) and keep-moving 66 (3/3, 62 stalls); defaults add margin.
 constexpr int16_t TURN_PWM_BREAKAWAY = 80; // minimum PWM to start a pivot from rest
 constexpr int16_t TURN_PWM_FLOOR = 72;     // minimum PWM to keep a pivot moving
+#endif
 constexpr int16_t TURN_BRAKE_PWM_MAX = 100; // bound on reverse torque used to brake
 constexpr int16_t TURN_STALL_RATE_CDEG_S = 200; // |yaw rate| below this = not turning
 constexpr uint32_t TURN_STALL_MS = 300;    // not turning this long outside band = stall
@@ -379,6 +482,11 @@ constexpr int16_t RECENTER_WIDE_SPREAD_MAX_MM = 25;     // the samples of one me
 constexpr int16_t RECENTER_WIDE_VERIFY_MIN_PCT = 40;    // (retired by R4: an undershoot in the right direction continues)
 constexpr int16_t RECENTER_WIDE_VERIFY_MIN_MM = 15;     // R4: a step must move the reading at least this far the right way
 constexpr uint32_t RECENTER_WIDE_MAX_MS = 10000;        // whole primitive, below the brain's 15 s result wait
+
+// --- Horn (protocol v2.4 CMD_HORN, core/horn.h) ---
+// Longest lease one CMD_HORN may ask for. The apps repeat on=1 every 150 ms with a 400 ms lease while the
+// button is held, so a lost release (or a dropped link) silences the horn within 1 s at worst.
+constexpr uint16_t HORN_MAX_TTL_MS = 1000;
 
 } // namespace config
 } // namespace echomaze

@@ -294,5 +294,33 @@ bool ErrorMsg::unpack(const uint8_t *src, size_t len) {
     return true;
 }
 
+size_t SetGeometryMsg::pack(uint8_t *dst, size_t cap) const {
+    if (!dst || cap < PAYLOAD_SIZE) return 0;
+    write_u16_le(dst, inner_mm);
+    write_u16_le(dst + 2, pitch_mm);
+    return PAYLOAD_SIZE;
+}
+
+bool SetGeometryMsg::unpack(const uint8_t *src, size_t len) {
+    if (!src || len != PAYLOAD_SIZE) return false;
+    inner_mm = read_u16_le(src);
+    pitch_mm = read_u16_le(src + 2);
+    return true;
+}
+
+size_t CmdHornMsg::pack(uint8_t *dst, size_t cap) const {
+    if (!dst || cap < PAYLOAD_SIZE) return 0;
+    dst[0] = on ? 1 : 0;
+    write_u16_le(dst + 1, ttl_ms);
+    return PAYLOAD_SIZE;
+}
+
+bool CmdHornMsg::unpack(const uint8_t *src, size_t len) {
+    if (!src || len != PAYLOAD_SIZE) return false;
+    on = src[0];
+    ttl_ms = read_u16_le(src + 1);
+    return true;
+}
+
 } // namespace proto
 } // namespace echomaze

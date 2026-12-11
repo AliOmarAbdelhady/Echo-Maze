@@ -1,9 +1,9 @@
 {
-  "version": "3.0.0",
-  "name": "EchoMaze Hardware Wiring Specification (v3.0.0 - simplest single-L298N build)",
+  "version": "3.1.0",
+  "name": "EchoMaze Hardware Wiring Specification (v3.1.0 - simplest single-L298N build + horn)",
   "target_mcu": "ESP32-S / ESP-WROOM-32 DevKit, 38-pin (owner board; pins silkscreened Pnn = GPIOnn, SVP = GPIO36, SVN = GPIO39). The same GPIO numbers exist on the 30-pin DevKit.",
   "power_architecture": "6x 18650 3.7 V 1200 mAh cells as 2S3P: all three of the 2-cell series holders joined in parallel: 7.4 V nominal, 8.4 V full, 3600 mAh. Battery (+) -> DC switch -> ONE L298N 12V/VS terminal; battery (-) -> L298N GND. 5V-EN jumper ON: the L298N onboard 78M05 makes 5 V for the breadboard 5 V rail (ESP32 VIN + 3x HC-SR04). The ESP32 3V3 pin feeds the breadboard 3.3 V rail (MPU-6050 only). Left motors in parallel on OUT1/OUT2, right motors in parallel on OUT3/OUT4. One common ground. No buck module, no fuse, no capacitors (design decisions kept). Never 4S (14.8-16.8 V): above 12 V the 78M05 overheats and the 6 V TT motors are overdriven.",
-  "revision_notes": "v3.0.0 (2026-11-24, rewrite of the HW-S1 draft, user request: the simplest wiring that works without problems, for the real ESP32-S board): (1) ONE L298N instead of two; the two right motors share OUT3/OUT4 and the two left motors share OUT1/OUT2 (owner's preference; the firmware already drives both motors of a side with the same direction and duty). (2) 6 motor-control wires: ENA=P18, IN1=P23, IN2=P25, IN3=P4, IN4=P13, ENB=P19 (the same direction pins as v2.2.1). (3) Battery: 6 cells as 2S3P (all 3 owned 2-cell holders in parallel; 7.4 V, 3600 mAh): same voltage the motion is calibrated for, a third of the per-cell current, 3x the run time of one holder. (4) MPU-6050 VCC moved to the ESP32 3.3 V rail (works for every MPU-6050 breakout, I2C lines can never exceed 3.3 V); AD0 left open (GY-521 pulls it down: address 0x68). (5) Kept on purpose because they prevent real failures: 3x echo dividers 1k/2k (HC-SR04 ECHO is 5 V; ESP32 GPIOs are not 5 V tolerant), battery sense divider 100k/33k (firmware WARN/DISARM protects the cells), 2x 10k ENA/ENB pull-downs (no motor twitch while the ESP32 boots). (6) The second L298N is now an unused spare. Sonar, IMU, battery-sense GPIOs unchanged.",
+  "revision_notes": "v3.1.0 (2026-12-09, owner request: a car horn): a 5 V ACTIVE buzzer (12 mm, sealed, the paper 'remove seal after washing' sticker is a wash label: peel it off for full volume) on GPIO26 / P26 through an NPN low-side switch (S8050 or PN2222A: 1k base resistor, 10k base pull-down so it stays silent while the ESP32 boots, 1N4148/1N4007 flyback diode across the buzzer, cathode to +5 V). The buzzer needs 4-8 V and ~30 mA, so a 3.3 V GPIO cannot drive it directly. Firmware: protocol v2.4 CMD_HORN (hold-to-sound lease). Everything else unchanged. v3.0.0 (2026-11-24, rewrite of the HW-S1 draft, user request: the simplest wiring that works without problems, for the real ESP32-S board): (1) ONE L298N instead of two; the two right motors share OUT3/OUT4 and the two left motors share OUT1/OUT2 (owner's preference; the firmware already drives both motors of a side with the same direction and duty). (2) 6 motor-control wires: ENA=P18, IN1=P23, IN2=P25, IN3=P4, IN4=P13, ENB=P19 (the same direction pins as v2.2.1). (3) Battery: 6 cells as 2S3P (all 3 owned 2-cell holders in parallel; 7.4 V, 3600 mAh): same voltage the motion is calibrated for, a third of the per-cell current, 3x the run time of one holder. (4) MPU-6050 VCC moved to the ESP32 3.3 V rail (works for every MPU-6050 breakout, I2C lines can never exceed 3.3 V); AD0 left open (GY-521 pulls it down: address 0x68). (5) Kept on purpose because they prevent real failures: 3x echo dividers 1k/2k (HC-SR04 ECHO is 5 V; ESP32 GPIOs are not 5 V tolerant), battery sense divider 100k/33k (firmware WARN/DISARM protects the cells), 2x 10k ENA/ENB pull-downs (no motor twitch while the ESP32 boots). (6) The second L298N is now an unused spare. Sonar, IMU, battery-sense GPIOs unchanged.",
   "components": [
     {
       "id": "esp32",
@@ -120,6 +120,12 @@
           "function": "adc_in",
           "voltage": 2.085,
           "notes": "Input-only GPI (ADC1_CH3 Sensor VN): Battery voltage divider (100k/33k) (Owner label: SVN)"
+        },
+        {
+          "name": "GPIO26",
+          "function": "gpio_out",
+          "voltage": 3.3,
+          "notes": "Horn buzzer control (Owner label: P26) -> 1k -> NPN base. Not a strapping pin; HIGH = horn on."
         }
       ]
     },
@@ -695,6 +701,122 @@
           "notes": "To breadboard GND"
         }
       ]
+    },
+    {
+      "id": "buzzer",
+      "discrete": true,
+      "name": "5 V active buzzer, 12 mm, sealed (horn)",
+      "part_number": "TMB12A05 (or any 5 V ACTIVE buzzer)",
+      "qty": 1,
+      "source": "Owned part (owner's 5 V buzzer with the wash sticker)",
+      "identification_guide": "ACTIVE = it beeps by itself on plain 5 V (test: + to 5 V, - to GND for a moment). The longer leg / '+' mark is plus. Peel off the 'remove seal after washing' sticker: it only keeps cleaning liquid out while boards are washed and makes the horn quieter.",
+      "pins": [
+        {
+          "name": "+",
+          "function": "power_in",
+          "voltage": 5.0,
+          "notes": "Breadboard 5 V rail (L298N 78M05). Rated 4-8 V, ~30 mA."
+        },
+        {
+          "name": "-",
+          "function": "switched_return",
+          "voltage": 0.0,
+          "notes": "To the NPN collector (low-side switch), never straight to GND."
+        }
+      ]
+    },
+    {
+      "id": "q_horn",
+      "discrete": true,
+      "name": "NPN transistor for the horn (S8050 or PN2222A, TO-92)",
+      "part_number": "S8050 / PN2222A",
+      "qty": 1,
+      "source": "To buy if not owned (any small NPN rated >= 100 mA works)",
+      "identification_guide": "Flat face towards you, legs down: S8050 and PN2222A are E-B-C from left to right. P2N2222A and BC547 are C-B-E: check your datasheet and turn it round if needed.",
+      "pins": [
+        {
+          "name": "E",
+          "function": "emitter",
+          "voltage": 0.0,
+          "notes": "Breadboard GND"
+        },
+        {
+          "name": "B",
+          "function": "base",
+          "voltage": 0.7,
+          "notes": "From GPIO26 through 1k; 10k pull-down to GND"
+        },
+        {
+          "name": "C",
+          "function": "collector",
+          "voltage": 5.0,
+          "notes": "Buzzer '-' and diode anode"
+        }
+      ]
+    },
+    {
+      "id": "r_horn_base",
+      "name": "Horn base resistor (1.0k Ohm)",
+      "part_number": "RES-1K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 3.3,
+          "notes": "From ESP32 GPIO26 / P26"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 0.7,
+          "notes": "To NPN base: (3.3 - 0.7) V / 1k = 2.6 mA, ~10x the base current a 30 mA load needs"
+        }
+      ]
+    },
+    {
+      "id": "r_pd_horn",
+      "name": "Horn base pull-down (10k Ohm)",
+      "part_number": "RES-10K-1/4W",
+      "qty": 1,
+      "source": "Owned part (Zero cost)",
+      "pins": [
+        {
+          "name": "1",
+          "function": "passive_lead",
+          "voltage": 0.7,
+          "notes": "NPN base"
+        },
+        {
+          "name": "2",
+          "function": "passive_lead",
+          "voltage": 0.0,
+          "notes": "Breadboard GND: keeps the horn silent while GPIO26 floats during boot"
+        }
+      ]
+    },
+    {
+      "id": "d_horn",
+      "discrete": true,
+      "name": "Flyback diode across the buzzer (1N4148 or 1N4007)",
+      "part_number": "1N4148 / 1N4007",
+      "qty": 1,
+      "source": "To buy if not owned",
+      "pins": [
+        {
+          "name": "A",
+          "function": "anode",
+          "voltage": 5.0,
+          "notes": "NPN collector / buzzer '-' (plain end)"
+        },
+        {
+          "name": "K",
+          "function": "cathode",
+          "voltage": 5.0,
+          "notes": "Breadboard 5 V rail (end with the stripe)"
+        }
+      ]
     }
   ],
   "power_rails": [
@@ -1245,6 +1367,87 @@
       "to": "breadboard:GND",
       "signal": "GND",
       "notes": "Pull-down ground"
+    },
+    {
+      "from": "esp32:GPIO26",
+      "to": "r_horn_base:1",
+      "signal": "HORN_CTRL",
+      "color": "yellow",
+      "gauge_awg": 24,
+      "max_current_a": 0.003,
+      "notes": "Horn on/off (HIGH = on) into the 1k base resistor."
+    },
+    {
+      "from": "r_horn_base:2",
+      "to": "q_horn:B",
+      "signal": "HORN_BASE",
+      "color": "none",
+      "gauge_awg": 24,
+      "max_current_a": 0.003,
+      "notes": "Base resistor leg in the transistor base row."
+    },
+    {
+      "from": "q_horn:B",
+      "to": "r_pd_horn:1",
+      "signal": "HORN_BASE",
+      "color": "none",
+      "gauge_awg": 24,
+      "max_current_a": 0.001,
+      "notes": "10k pull-down leg in the base row."
+    },
+    {
+      "from": "r_pd_horn:2",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "none",
+      "gauge_awg": 24,
+      "max_current_a": 0.001,
+      "notes": "Pull-down to the GND rail."
+    },
+    {
+      "from": "q_horn:E",
+      "to": "breadboard:GND",
+      "signal": "GND",
+      "color": "black",
+      "gauge_awg": 24,
+      "max_current_a": 0.05,
+      "notes": "Emitter to the GND rail."
+    },
+    {
+      "from": "breadboard:5V",
+      "to": "buzzer:+",
+      "signal": "5V_LOGIC",
+      "color": "red",
+      "gauge_awg": 24,
+      "max_current_a": 0.05,
+      "notes": "Buzzer plus from the 5 V rail."
+    },
+    {
+      "from": "buzzer:-",
+      "to": "q_horn:C",
+      "signal": "HORN_SINK",
+      "color": "white",
+      "gauge_awg": 24,
+      "max_current_a": 0.05,
+      "notes": "Buzzer minus to the collector row: the transistor closes it to GND."
+    },
+    {
+      "from": "d_horn:A",
+      "to": "q_horn:C",
+      "signal": "HORN_SINK",
+      "color": "none",
+      "gauge_awg": 24,
+      "max_current_a": 0.05,
+      "notes": "Diode plain end in the collector row."
+    },
+    {
+      "from": "d_horn:K",
+      "to": "breadboard:5V",
+      "signal": "5V_LOGIC",
+      "color": "none",
+      "gauge_awg": 24,
+      "max_current_a": 0.05,
+      "notes": "Diode stripe end in the 5 V rail (clamps the buzzer coil kick when it switches off)."
     }
   ],
   "wire_count_summary": {
@@ -1259,12 +1462,16 @@
       "echo_dividers_2k": 3,
       "battery_divider_100k": 1,
       "battery_divider_33k": 1,
-      "ena_enb_pulldown_10k": 2
+      "ena_enb_pulldown_10k": 2,
+      "horn_base_1k": 1,
+      "horn_pulldown_10k": 1
     },
-    "total_jumper_wires": 34,
+    "total_jumper_wires": 38,
     "total_motor_leads": 8,
     "switch_leads": 2,
-    "note": "Sonar: VCC, GND, TRIG, ECHO->1k, divider middle->ESP32 for each of the 3 sonars. Resistor legs that go into the GND rail are not counted as wires."
+    "note": "Sonar: VCC, GND, TRIG, ECHO->1k, divider middle->ESP32 for each of the 3 sonars. Resistor legs that go into the GND rail are not counted as wires.",
+    "horn_wires": 4,
+    "horn_parts": "1 active buzzer, 1 NPN transistor (S8050 / PN2222A), 1 diode (1N4148 / 1N4007)"
   },
   "step_by_step_assembly": [
     "Step 1 - Batteries. Charge the 6 cells to the same voltage. Put 2 in each of the 3 two-cell series holders and join the 3 holders in parallel (3 reds together, 3 blacks together) = 2S3P. Measure the pack leads: 7.4-8.4 V. Fit the switch in the red (+) lead. Switch OFF.",
@@ -1276,6 +1483,7 @@
     "Step 7 - Sonars. Each: VCC -> 5V rail, GND -> GND rail, TRIG -> ESP32, ECHO -> 1k -> (middle point -> ESP32) -> 2k -> GND. Front P32/P34, Left P33/P35, Right P14/SVP.",
     "Step 8 - IMU. VCC -> 3.3 V rail, GND -> GND rail, SDA -> P21, SCL -> P22. Leave XDA, XCL, AD0, INT unconnected.",
     "Step 9 - Battery sense. Battery (+) after the switch -> 100k -> middle point -> SVN (GPIO39); middle point -> 33k -> GND.",
+    "Step 9b - Horn. Peel the sticker off the buzzer. NPN (flat face to you, E-B-C) in c20/c21/c22. a20 -> GND rail. 10k a21 -> GND rail. 1k b21 -> b18. ESP32 P26 -> e18. Diode b22 (plain end) -> 5V rail (stripe end). Buzzer '+' -> 5V rail, buzzer '-' -> e22.",
     "Step 10 - Check before power: with a multimeter in continuity mode, no beep between 5V and GND, or between battery + and GND. Then switch ON with the wheels in the air."
   ],
   "firmware_pins": {
@@ -1296,7 +1504,8 @@
     "PIN_I2C_SCL": 22,
     "PIN_BATTERY_SENSE": 39,
     "BATTERY_VOLTAGE_WARN_MV": 7200,
-    "BATTERY_VOLTAGE_DISARM_MV": 7000
+    "BATTERY_VOLTAGE_DISARM_MV": 7000,
+    "PIN_BUZZER": 26
   },
   "build_plan": {
     "note": "Hole-by-hole build plan rendered by tools/build_wiring_guide.py. Every wiring.json connection must be covered by at least one step (checked by tools/tests/test_wiring_guide.py).",
@@ -2430,7 +2639,144 @@
         "n": 59
       },
       {
-        "stage": "10. Final checks and first start",
+        "stage": "10. The horn (buzzer)",
+        "title": "Get the horn parts ready",
+        "kind": "prep",
+        "say": [
+          "You need: the 5 V buzzer, one NPN transistor (S8050 or PN2222A), one diode (1N4148 or 1N4007), one 1k and one 10k resistor.",
+          "Peel the paper sticker off the top of the buzzer. It only keeps washing liquid out in the factory; with it on, the horn is quieter.",
+          "Quick test: hold the buzzer '+' leg (longer leg) on the 5 V line and '-' on the blue line for a moment (switch ON). It must beep by itself. If it only clicks, it is a PASSIVE buzzer: stop and tell us."
+        ],
+        "why": "An active buzzer has its own oscillator: 5 V on = sound. The ESP32 pin gives only 3.3 V and a few mA, the buzzer wants 4-8 V and about 30 mA, so a transistor switches it.",
+        "n": 60
+      },
+      {
+        "stage": "10. The horn (buzzer)",
+        "title": "Transistor into c20, c21, c22",
+        "kind": "part",
+        "covers": [],
+        "say": [
+          "Hold the transistor with the FLAT face towards you, legs down. For S8050 and PN2222A the legs are E (emitter), B (base), C (collector) from left to right.",
+          "Push E into c20, B into c21, C into c22.",
+          "If yours is a P2N2222A or BC547 the legs are C-B-E: turn it round so the emitter is still in row 20."
+        ],
+        "why": "The transistor is the switch: when P26 goes HIGH it connects the buzzer '-' to GND.",
+        "n": 61
+      },
+      {
+        "stage": "10. The horn (buzzer)",
+        "title": "Breadboard a20 -> left blue line",
+        "kind": "wire",
+        "a": "bb:a20",
+        "b": "rail:L-@20",
+        "jumper": "male-male",
+        "colour": "black",
+        "covers": [
+          54
+        ],
+        "say": [
+          "Short black wire from hole a20 to the LEFT BLUE (-) line next to row 20."
+        ],
+        "why": "Emitter to GND.",
+        "n": 62
+      },
+      {
+        "stage": "10. The horn (buzzer)",
+        "title": "10k resistor: a21 -> left blue line",
+        "kind": "resistor",
+        "a": "bb:a21",
+        "b": "rail:L-@21",
+        "covers": [
+          52,
+          53
+        ],
+        "say": [
+          "10k resistor (brown-black-orange). One leg in a21, the other leg in the LEFT BLUE (-) line next to row 21."
+        ],
+        "why": "Holds the base at 0 V while the ESP32 boots, so the horn never chirps at power-on.",
+        "resistor": {
+          "value": "10k",
+          "bands": [
+            "brown",
+            "black",
+            "orange"
+          ]
+        },
+        "n": 63
+      },
+      {
+        "stage": "10. The horn (buzzer)",
+        "title": "1k resistor: b21 -> b18",
+        "kind": "resistor",
+        "a": "bb:b21",
+        "b": "bb:b18",
+        "covers": [
+          51
+        ],
+        "say": [
+          "1k resistor (brown-black-red). One leg in b21, the other leg in b18."
+        ],
+        "why": "Limits the current out of the ESP32 pin into the base to about 2.6 mA.",
+        "resistor": {
+          "value": "1k",
+          "bands": [
+            "brown",
+            "black",
+            "red"
+          ]
+        },
+        "n": 64
+      },
+      {
+        "stage": "10. The horn (buzzer)",
+        "title": "ESP32 P26 -> breadboard e18",
+        "kind": "wire",
+        "a": "esp32:P26",
+        "b": "bb:e18",
+        "jumper": "female-male",
+        "colour": "yellow",
+        "covers": [
+          50
+        ],
+        "say": [
+          "Female end on ESP32 pin P26 (left side, right below P25). Male end into hole e18."
+        ],
+        "why": "The horn signal: HIGH = horn on.",
+        "n": 65
+      },
+      {
+        "stage": "10. The horn (buzzer)",
+        "title": "Diode: b22 -> left red line (stripe to the red line)",
+        "kind": "part",
+        "covers": [
+          57,
+          58
+        ],
+        "say": [
+          "Diode (1N4148 small glass, or 1N4007 black). The end WITHOUT the stripe goes into b22. The end WITH the stripe goes into the LEFT RED (+) line next to row 22.",
+          "Direction matters: stripe to the red (+5 V) line."
+        ],
+        "why": "The buzzer has a small coil. When the transistor switches off, the coil kicks back; the diode catches that kick so it cannot damage the transistor.",
+        "n": 66
+      },
+      {
+        "stage": "10. The horn (buzzer)",
+        "title": "Buzzer '+' -> left red line, buzzer '-' -> e22",
+        "kind": "part",
+        "covers": [
+          55,
+          56
+        ],
+        "say": [
+          "Two female-male wires on the buzzer legs. '+' (longer leg, '+' mark): red wire to the LEFT RED (+) line next to row 24.",
+          "'-' (shorter leg): white wire into hole e22 (the collector row).",
+          "Put the buzzer on the car where nothing covers its hole."
+        ],
+        "why": "5 V feeds the buzzer all the time; the transistor completes the circuit to GND only while you hold the horn button.",
+        "n": 67
+      },
+      {
+        "stage": "11. Final checks and first start",
         "title": "Check for short circuits (switch OFF)",
         "kind": "check",
         "say": [
@@ -2439,26 +2785,26 @@
           "A beep means two things that must not touch are touching. Find it before switching on."
         ],
         "why": "A short circuit is the one mistake that can burn parts in a second.",
-        "n": 60,
+        "n": 68,
         "vis": {
           "type": "beep"
         }
       },
       {
-        "stage": "10. Final checks and first start",
+        "stage": "11. Final checks and first start",
         "title": "Count the wires",
         "kind": "check",
         "say": [
-          "Every step in this guide is one wire or one resistor. Tick them off in the full list below: all must be ticked."
+          "Every step in this guide is one wire, one resistor or one part. Tick them off in the full list below: all must be ticked."
         ],
         "why": "A forgotten wire is the most common reason a car does not work.",
-        "n": 61,
+        "n": 69,
         "vis": {
           "type": "all"
         }
       },
       {
-        "stage": "10. Final checks and first start",
+        "stage": "11. Final checks and first start",
         "title": "First start with the wheels in the air",
         "kind": "check",
         "say": [
@@ -2467,7 +2813,7 @@
           "To upload new code over USB, switch the battery OFF first."
         ],
         "why": "Checks the direction of every motor safely.",
-        "n": 62,
+        "n": 70,
         "vis": {
           "type": "spin"
         }

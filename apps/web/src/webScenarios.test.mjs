@@ -41,6 +41,22 @@ test('Status Banner - Emergency Stop latched takes top priority', () => {
   assert.equal(status.headline, 'Emergency Stop Active');
 });
 
+test('Status Banner - FAULT_LINK and cleared-link stillness guidance', () => {
+  const fault = getFriendlyStatus({ robotState: 'FAULT_LINK', mode: 'MANUAL', stage: 'IDLE' });
+  assert.equal(fault.headline, 'Connection lost');
+  assert.match(fault.nextAction, /continues by itself/);
+  assert.doesNotMatch(fault.nextAction, /\bARM\b|DISARM/);   // no ARM/DISARM buttons any more (2026-12-09)
+  const cleared = getFriendlyStatus({ robotState: 'DISARMED', mode: 'MANUAL', stage: 'IDLE', postLinkDisarm: true });
+  assert.equal(cleared.headline, 'Keep the car still');
+  assert.match(cleared.nextAction, /2 seconds/);
+});
+
+test('Status Banner - firmware FAULT_SENSOR explains sensor and battery cut-off', () => {
+  const fault = getFriendlyStatus({ robotState: 'FAULT_SENSOR', mode: 'MANUAL', stage: 'IDLE' });
+  assert.equal(fault.headline, 'Sensor or battery safety fault');
+  assert.match(fault.nextAction, /sonar readings and the battery/);
+});
+
 test('Status Banner - Hardware & Autonomy Fault plain language mapping', () => {
   const cases = [
     { needle: 'no exit found on perimeter', expected: 'No Exit Found' },
@@ -82,7 +98,9 @@ test('Status Banner - Scan Complete vs Scan Incomplete states', () => {
   });
   assert.equal(incomplete.severity, 'warning');
   assert.equal(incomplete.headline, 'Scan incomplete');
-  assert.ok(incomplete.description.includes('Time limit exceeded'));
+  assert.equal(incomplete.description, 'Some maze edges are still unconfirmed, so the saved map is incomplete.');
+  assert.match(incomplete.nextAction, /Go to a cell or Escape/);
+  assert.equal(incomplete.requiresRecover, false);
 });
 
 test('Status Banner - Sensor Alert when valid=false', () => {
@@ -140,4 +158,36 @@ test('Keyboard Teleop Differential Kinematics Contract', () => {
   const right = computeDriveContract(new Set(['ArrowRight']), speed);
   assert.equal(right.vx, 0);
   assert.ok(Math.abs(right.wz - (-0.6)) < 1e-9);
+});
+
+test('Status Banner - "No maze detected" in an open room (real car, 2026-12-08)', () => {
+  const base = {
+    robotState: 'ARMED', mode: 'SCAN', stage: 'SCAN_INCOMPLETE',
+    scan: { coverage_pct: 10, frontier_count: 3, reachable_cells: 16, surveyed_cells: 1, known_edges: 2, wall_edges: 0, reason: 'Markov recovery unresolved after 5 steps' },
+  };
+  const open = getFriendlyStatus({ ...base, sonarMm: { front: 1506, left: 2672, right: 0 } });
+  assert.equal(open.headline, 'No maze detected');
+  assert.equal(open.nextAction, 'Put the car inside the maze and tap its square.');
+  assert.equal(open.requiresRecover, true);
+  assert.equal(getFriendlyStatus({ ...base, sonarMm: { front: 169, left: 1200, right: 0 } }).headline, 'Scan incomplete');
+  assert.notEqual(getFriendlyStatus({ ...base, stage: 'FAULT', faultReason: 'link lost', sonarMm: { front: 0, left: 0, right: 0 } }).headline, 'No maze detected');
+  assert.notEqual(getFriendlyStatus({ ...base, telemetryFreshness: 'stale', sonarMm: { front: 0, left: 0, right: 0 } }).headline, 'No maze detected');
+});
+
+test('Status Banner - RECONNECTING: the car continues by itself; E-STOP still wins (2026-12-09)', () => {
+  const r = getFriendlyStatus({ robotState: 'FAULT_LINK', mode: 'SCAN', stage: 'RECONNECTING', faultReason: 'link lost' });
+  assert.equal(r.headline, 'Reconnecting...');
+  assert.equal(r.requiresRecover, false);
+  const armed = getFriendlyStatus({ robotState: 'ARMED', mode: 'SCAN', stage: 'RECONNECTING' });
+  assert.equal(armed.headline, 'Reconnecting...');
+  const estop = getFriendlyStatus({ robotState: 'FAULT_ESTOP', mode: 'SCAN', stage: 'RECONNECTING' });
+  assert.equal(estop.isEstopLatched, true);
+});
+
+test('Status Banner - no guidance tells the owner to press ARM, DISARM or Recover (2026-12-09)', async () => {
+  const { en } = await import('./i18n/en.ts');
+  const walk = (node, path) => Object.entries(node).flatMap(([k, v]) =>
+    typeof v === 'string' ? [[`${path}.${k}`, v]] : walk(v, `${path}.${k}`));
+  const offenders = walk(en.status, 'status').filter(([, v]) => /\bpress (ARM|DISARM|Recover)\b|\bre-arm\b|Arm Motors/i.test(v));
+  assert.deepEqual(offenders, []);
 });

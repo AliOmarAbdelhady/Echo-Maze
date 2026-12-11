@@ -163,9 +163,13 @@ export interface TeleopLease {
 Every HTTP/WS endpoint mirrors the web client (`apps/web`):
 - `GET /api/status` -> `api.fetchStatus(gatewayBase)`
 - `GET /api/sim/pose` -> `api.fetchSimPose(gatewayBase)`
-- `POST /api/arm` -> `api.postArm(gatewayBase)`
-- `POST /api/disarm` -> `api.postDisarm(gatewayBase)`
+- `POST /api/arm` / `POST /api/disarm` -> `api.postArm` / `api.postDisarm` (kept for tools; the UI has no ARM/DISARM
+  buttons since 2026-12-09: `/api/autonomy/start` arms the car, `/api/brain/realign` stops and disarms it)
+- `GET /api/maze/config` -> `api.getMazeConfig(gatewayBase)`; `POST /api/maze/config` -> `api.postMazeConfig(gatewayBase,
+  { rows, cols, inner_mm, wall_mm })` (the brain validates: 2-16 cells, 300-600 mm inside, 3-50 mm wall)
 - `POST /api/estop` -> `api.postEstop(gatewayBase)`
+- `POST /api/horn` -> `api.postHorn(gatewayBase, on)` (hold-to-sound: `on: true` at press and every 150 ms while held,
+  `on: false` at release; the firmware silences it by itself 400 ms after the last `true`)
 - `POST /api/brain/realign` -> `api.postRealign(gatewayBase, { start_row, start_col, start_heading })`
 - `GET /api/autonomy` -> `api.fetchAutonomy(gatewayBase)`
 - `POST /api/autonomy/start` -> `api.postAutonomyStart(gatewayBase, { mode, goal_cell })` (supports mode: 'SCAN')
@@ -214,28 +218,20 @@ Calls throw `ApiError`:
 
 ---
 
-## 4. E-STOP Recovery Flow (`recoverFlow.ts`)
-Three-step confirmed state machine:
-1. **DISARM**:
-   - `executeDisarmStep(gatewayBase, callbacks)`:
-   - Posts `/api/disarm` and polls `/api/status` until 2 consecutive polls confirm `DISARMED`.
-   - Transitions to step `ASK_POSITION`.
-2. **ASK_POSITION**:
-   - Prefill vs Stale-Belief Guard:
-     - When `poseKnown !== false`: UI prefills row, col, and heading with robot's last known pose.
-     - When `poseKnown === false` (brain reports `pose_known: false` after manual driving): NO prefill is provided. Displays notice: `"Position unknown after manual driving: enter where the car really is"`. Inputs open empty (`recover-row-empty`, `recover-col-empty`) and confirm is disabled until user enters coordinates or clicks simulator position.
-   - UI calls `api.fetchSimPose(gatewayBase)`: if `simPose.available` is true, displays "Use simulator position". Clicking it populates fields, enables confirm, and places without mismatch confirmation.
-   - Mismatch detection: `isCellMismatch(row, col, lastKnownRow, lastKnownCol)` triggers explicit confirmation only when `poseKnown` is true and entered cell differs by >= 1 cell.
-3. **REPLACE & ARM**:
-   - `executePlacementAndArm({ gatewayBase, row, col, heading, onStepChange, onStatusMsg, onErrorMsg, onRecoverSuccess })`:
-   - Step 2: Posts `/api/brain/realign` with entered coordinates.
-   - Step 3: Bounded ARM retry up to 5 attempts. Each attempt posts `/api/arm` and waits for confirmed `ARMED` state. If rejected, waits for confirmed `DISARMED` before next attempt.
-   - On completion: calls `onRecoverSuccess()` and sets step to `DONE`.
+## 4. Owner setup (2026-12-09) and gateway discovery
+- No ARM/DISARM buttons and no Recover dialog. The setup panel (`GuidedStepper.tsx`, rules in `setupLogic.ts`, the same
+  as `apps/web/src/setupLogic.ts`) has: maze size + cell inside + wall (`useRobot().saveMaze`), and an empty grid with no
+  walls (north at the top): tap a square to pick it, tap it again to turn the car 90 degrees clockwise, then SET CAR HERE.
+- A mission tap arms the car through the gateway. After a link drop during a mission the brain shows the stage
+  `RECONNECTING`, re-arms and continues by itself; E-STOP never resumes.
+- `discovery.ts`: when the saved host does not answer for 4 s, the app reads its own IPv4 (expo-network), probes the
+  /24 for `GET :8080/api/status` (at most once per 30 s) and saves the first EchoMaze gateway it finds. The default
+  `echomaze.local` is the CAR's name, not the laptop's, so it is only a first guess.
 
 ---
 
 ## 5. Place Robot Step (`placeRobot.ts`)
-- Pre-ARM placement for initial startup or realignment.
+- Placement for initial startup or realignment (the gateway stops and disarms the car first).
 - `validatePlacement(row, col, heading, maxRows, maxCols)` verifies integers within grid bounds.
 - `executePlaceRobot(gatewayBase, row, col, heading)` dispatches to `/api/brain/realign`.
 
@@ -318,9 +314,8 @@ const {
 | Component | Logic Exports Consumed |
 |---|---|
 | `StatusBanner` | `friendlyStatus` (`severity`, `headline`, `description`, `nextAction`), `manualBlockNotice`, `actionError`, `autonomyError` |
-| `GuidedStepper` | `telemetry.state === 'ARMED'`, `hasPlacedRobot`, `autonomy.mode`, `autonomy.stage`, `placeRobot(r, c, h)`, `armToggle()` |
-| `ModeCards` | `autonomy.mode`, `autonomy.stage`, `autonomy.scan`, `telemetry.state === 'ARMED'`, `selectedCell`, `escape()`, `manual()`, `autonomousGo(selectedCell)`, `scanStart()`, `scanStop()` |
+| `GuidedStepper` | `mazeConfig`, `saveMaze(cfg)`, `mazeDims`, `hasPlacedRobot` / `poseKnown`, `autonomy.stage`, `placeRobot(r, c, h)`, `setupLogic` |
+| `ModeCards` | `autonomy.mode`, `autonomy.stage`, `autonomy.scan`, `isReady` (car placed or armed), `selectedCell`, `escape()`, `manual()`, `autonomousGo(selectedCell)`, `scanStart()`, `scanStop()` |
 | `Dpad` | `driveHold(dir)`, `driveRelease()`, `driveTap(dir)`, `teleopSpeed`, `setTeleopSpeed`, `keysActive` |
-| `RecoverModal` | `RecoverStep`, `executeDisarmStep`, `executePlacementAndArm`, `isCellMismatch`, `api.fetchSimPose`, `robotCell` |
 | `Map2D` | `mapData`, `mazeDims`, `robotCell`, `selectedCell`, `setSelectedCell`, `visitedCells` |
 | `AdvancedDrawer` | `api.postMazeToggle`, `api.postMazeSolve`, `api.postModeToggle`, `telemetry` diagnostics (ticks, PWM, fault mask, traction) |

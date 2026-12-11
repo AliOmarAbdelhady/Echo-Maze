@@ -58,7 +58,7 @@ struct HelloMsg {
     static constexpr size_t PAYLOAD_SIZE = 2;
 
     uint8_t client_version_major = 2;
-    uint8_t client_version_minor = 2; // v2.2
+    uint8_t client_version_minor = PROTOCOL_MINOR_VERSION;
 
     size_t pack(uint8_t *dst, size_t cap) const;
     bool unpack(const uint8_t *src, size_t len);
@@ -69,7 +69,7 @@ struct HelloAckMsg {
     static constexpr size_t PAYLOAD_SIZE = 7;
 
     uint8_t fw_version_major = 2;
-    uint8_t fw_version_minor = 2; // v2.2
+    uint8_t fw_version_minor = PROTOCOL_MINOR_VERSION;
     uint8_t fw_version_patch = 0;
     uint32_t capabilities = 0x007F; // All capabilities
 
@@ -239,6 +239,33 @@ struct ErrorMsg {
     uint8_t ref_msg_id = 0;
     uint16_t ref_seq = 0;
     uint8_t error_code = static_cast<uint8_t>(ErrorCode::BAD_STATE);
+
+    size_t pack(uint8_t *dst, size_t cap) const;
+    bool unpack(const uint8_t *src, size_t len);
+};
+
+/** v2.3: maze cell geometry chosen by the owner (core/cell_geometry.h validates the limits). */
+struct SetGeometryMsg {
+    static constexpr MsgId ID = MsgId::SET_GEOMETRY;
+    static constexpr size_t PAYLOAD_SIZE = 4;
+
+    uint16_t inner_mm = 350;
+    uint16_t pitch_mm = 365;
+
+    size_t pack(uint8_t *dst, size_t cap) const;
+    bool unpack(const uint8_t *src, size_t len);
+};
+
+/**
+ * v2.4: horn (buzzer) on/off with a lease. on=1 sounds until ttl_ms passes or on=0 arrives; the client
+ * re-sends on=1 while the button is held, so a lost release still ends the sound (core/horn.h).
+ */
+struct CmdHornMsg {
+    static constexpr MsgId ID = MsgId::CMD_HORN;
+    static constexpr size_t PAYLOAD_SIZE = 3;
+
+    uint8_t on = 0;
+    uint16_t ttl_ms = 400;
 
     size_t pack(uint8_t *dst, size_t cap) const;
     bool unpack(const uint8_t *src, size_t len);

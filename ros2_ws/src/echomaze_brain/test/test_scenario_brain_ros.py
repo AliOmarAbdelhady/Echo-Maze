@@ -128,9 +128,9 @@ def test_emergency_stop_mid_primitive_cancels_action(make):
 
 
 def test_rearm_after_fault_clears_error_latch(make):
-    """A latched FAULT is cleared through the REAL path: /brain/realign, which is refused while
-    the robot is ARMED, and when accepted (after DISARM) resets stage to IDLE with an empty
-    fault_reason while KEEPING the learned map; autonomy is requestable again afterwards."""
+    """A latched FAULT is cleared through the REAL path: /brain/realign (accepted while ARMED with a fresh
+    gyro heading, owner decision 2026-12-09), which resets stage to IDLE with an empty fault_reason while
+    KEEPING the learned map; autonomy is requestable again afterwards."""
     gt = generate_perfect_maze(4, 4, seed=23)
     h = make(gt, 4, 4, fail_types={2, 3, 4})   # every turn fails: bounded retries end in FAULT
 
@@ -141,12 +141,13 @@ def test_rearm_after_fault_clears_error_latch(make):
 
     known_at_fault = _known_edges(h.brain)
 
-    # The service is part of the DISARMED-only contract: while ARMED it must refuse.
+    # Always armed (owner decision 2026-12-09): placing needs a fresh gyro heading, never a DISARM.
+    h.brain._latest_yaw = None
     refused = _realign(h, 0, 0, 0)
-    assert refused.success is False and "DISARM" in refused.message
+    assert refused.success is False and "heading" in refused.message
 
-    # DISARM, place the robot: the latch clears and the learned map survives.
-    h.brain._on_robot_state(String(data="DISARMED"))
+    # Place the robot while ARMED: the latch clears and the learned map survives.
+    h.brain._latest_yaw = (time.monotonic(), 0.0)
     placed = _realign(h, 0, 0, 0)
     assert placed.success is True, placed.message
     assert h.brain.stage == "IDLE" and h.brain.fault_reason == ""
@@ -181,7 +182,7 @@ def test_markov_profile_parameters(make):
     brain = h.brain
 
     # 1. The profile parameters are declared on the brain node.
-    for name in ("far_echo_k0_two_hypothesis", "ml_acoustic_weight", "ml_acoustic_shadow"):
+    for name in ("far_echo_k0_two_hypothesis",):
         assert brain.get_parameter(name).value is not None, name
     assert brain.far_echo_k0_two_hypothesis is True
 

@@ -1,4 +1,5 @@
 #include "state_machine.h"
+#include "cell_geometry.h"
 #include "pins.h"
 #include <cstdio>
 
@@ -42,6 +43,7 @@ StateMachine::StateMachine(IMotor &motor,
 
 void StateMachine::begin(uint32_t nowMs) {
     motor_.stop();
+    horn_.silence();
     state_ = State::DISARMED;
     driveMode_ = proto::DriveMode::MANUAL_PWM;
     faultFlags_ = 0;
@@ -199,6 +201,7 @@ void StateMachine::abortPrimitiveForLinkLoss() {
 }
 
 void StateMachine::notifyLinkDown(uint32_t nowMs) {
+    horn_.silence();   // nobody is holding the button any more
     faultFlags_ |= static_cast<uint8_t>(proto::FaultFlag::LINK_TIMEOUT);
     transitionTo(State::FAULT_LINK, nowMs);
 }
@@ -279,6 +282,11 @@ int16_t StateMachine::manualStopThresholdMm() const {
 }
 
 bool StateMachine::checkObstacleStop() {
+#ifdef ECHOMAZE_NO_FORWARD_GATE
+    // Operator decision 2026-12-03 (flag set in env:esp32dev only): manual forward is never
+    // refused or cut by the front sonar. Native/sim builds keep the gate.
+    return false;
+#endif
     int16_t frontMm = 0;
     bool valid = false;
     range_.getFrontSonar(frontMm, valid);
@@ -326,6 +334,8 @@ bool StateMachine::checkObstacleStop() {
 }
 
 void StateMachine::tick(uint32_t nowMs) {
+    // Horn lease first: the early returns below must never keep it sounding.
+    horn_.update(nowMs);
     // Front-sonar priority only while a forward move is under way (primitive or manual lease).
     range_.setFrontOnly(state_ == State::RUNNING_PRIMITIVE && primitiveController_.isMeasuringAtRest());
     range_.setFrontPriority(
@@ -504,6 +514,10 @@ bool StateMachine::handleFrame(const proto::Frame &inFrame,
             ack.fw_version_minor = proto::PROTOCOL_MINOR_VERSION;
             ack.fw_version_patch = 0;
             ack.capabilities = 0x007E; // Baseline: no encoder hardware is wired.
+            ack.capabilities |= static_cast<uint32_t>(proto::Capability::GEOMETRY);
+            if (horn_.fitted()) {
+                ack.capabilities |= static_cast<uint32_t>(proto::Capability::HORN);
+            }
             if (HAS_ENCODERS) {
                 ack.capabilities |= static_cast<uint32_t>(proto::Capability::ENCODERS);
             }
@@ -711,6 +725,56 @@ bool StateMachine::handleFrame(const proto::Frame &inFrame,
                 hasOutFrame = true;
                 return false;
             }
+        }
+
+        case proto::MsgId::SET_GEOMETRY: {
+            // v2.3: the owner's cell geometry. Never mid-move (BUSY); outside the limits -> INVALID_PARAM, unchanged.
+            proto::SetGeometryMsg g;
+            proto::ErrorCode code = proto::ErrorCode::INVALID_PARAM;
+            bool ok = g.unpack(inFrame.payload, inFrame.payload_len);
+            if (ok && state_ == State::RUNNING_PRIMITIVE) {
+                ok = false;
+                code = proto::ErrorCode::BUSY;
+            }
+            if (ok) ok = geom::set(static_cast<int16_t>(g.inner_mm), static_cast<int16_t>(g.pitch_mm));
+            if (!ok) {
+                outFrame.msg_id = static_cast<uint8_t>(proto::MsgId::ERROR);
+                proto::ErrorMsg err;
+                err.ref_msg_id = inFrame.msg_id;
+                err.ref_seq = inFrame.seq;
+                err.error_code = static_cast<uint8_t>(code);
+                outFrame.payload_len = err.pack(outFrame.payload, sizeof(outFrame.payload));
+                hasOutFrame = true;
+                return false;
+            }
+            // Wall thresholds were tuned on the reference cell: shift them with the chassis-to-wall gap.
+            wallClassifier_.setThresholds(
+                static_cast<int16_t>(WallClassifier::FRONT_WALL_THRESHOLD_MM + geom::gapShiftMm()),
+                static_cast<int16_t>(WallClassifier::SIDE_WALL_THRESHOLD_MM + geom::gapShiftMm()));
+            return true;
+        }
+
+        case proto::MsgId::CMD_HORN: {
+            // v2.4: hold-to-sound horn. Any state (no motion); a bad length -> INVALID_PARAM, no buzzer -> UNSUPPORTED.
+            proto::CmdHornMsg h;
+            proto::ErrorCode code = proto::ErrorCode::INVALID_PARAM;
+            bool ok = h.unpack(inFrame.payload, inFrame.payload_len);
+            if (ok && !horn_.fitted()) {
+                ok = false;
+                code = proto::ErrorCode::UNSUPPORTED;
+            }
+            if (!ok) {
+                outFrame.msg_id = static_cast<uint8_t>(proto::MsgId::ERROR);
+                proto::ErrorMsg err;
+                err.ref_msg_id = inFrame.msg_id;
+                err.ref_seq = inFrame.seq;
+                err.error_code = static_cast<uint8_t>(code);
+                outFrame.payload_len = err.pack(outFrame.payload, sizeof(outFrame.payload));
+                hasOutFrame = true;
+                return false;
+            }
+            horn_.command(h.on != 0, h.ttl_ms, nowMs);
+            return true;
         }
 
         default:

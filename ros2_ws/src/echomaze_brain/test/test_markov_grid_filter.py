@@ -366,6 +366,47 @@ def test_translation_bounds_recovery_at_six_steps_and_two_translations():
     assert act7_term.primitive == Primitive.HALT
 
 
+def test_exhaustion_accepts_strong_translated_belief_despite_stale_old_pose_contradiction():
+    """Stress seed 261: a contradiction attached to the pose before a recovery FWD
+    must not veto a strong, currently consistent posterior at the translated tracker pose."""
+    maze = MazeMap(3, 3, known_border=False)
+    scan = ScanExplorer(maze, (1, 1))
+    pose = Pose(1, 1, Direction.NORTH)
+    nav = Navigator(maze, NavMode.SCAN, start_pose=pose, scan=scan)
+    nav.pose_provisional = True
+    nav._markov_recovery_steps = 6
+    nav._markov_translations = 1
+
+    class StrongTranslatedBelief:
+        _believed_pose = pose
+        _belief_contradicted = True  # sticky contradiction from the old pose
+        markov_log = []
+
+        def update(self, *_args, **_kwargs):
+            return None
+
+        def is_resolved(self, *_args, **_kwargs):
+            return False, None, 0.88, 0.079, 11.1
+
+        def best_hypothesis(self):
+            return pose, 0.88, 0.079, 11.1
+
+        def contradicts_confirmed_wall(self, *_args, **_kwargs):
+            return False  # fresh observation agrees at the translated pose
+
+    nav._markov_localizer = StrongTranslatedBelief()
+    obs = CellObservation(walls={"F": None, "L": None, "R": None}, heading=Direction.NORTH)
+
+    nav._step_markov_recovery(obs)
+
+    assert nav.status != NavStatus.SCAN_INCOMPLETE
+    assert nav.pose_provisional
+    assert nav._exhaustion_fallback_active
+    gave_up = [event for event in nav.why_events if event["event"] == "MARKOV_GAVE_UP"][-1]
+    assert gave_up["outcome"] == "CONTINUE_PROVISIONAL"
+    assert gave_up["recovered_after_translation"] is True
+
+
 def test_disambiguation_selects_translation_after_four_turns():
     """PART 2: After 4 turns, plan_disambiguation_action selects FWD_CELL when edge ahead is echo-far >= 600 mm."""
     localizer = MarkovGridLocalizer(4, 4)

@@ -9,6 +9,7 @@ export type AutonomyMode = 'MANUAL' | 'ESCAPE' | 'A_TO_B' | 'SCAN' | string;
 
 export type AutonomyStage =
   | 'IDLE'
+  | 'RECONNECTING'
   | 'EXPLORING'
   | 'TRACKING_PATH'
   | 'NAVIGATING'
@@ -39,6 +40,15 @@ export interface RobotPose {
   label?: string;
   inside?: boolean;
   pose_known?: boolean;
+}
+
+/** Owner maze (GET/POST /api/maze/config): the brain, the car and both apps use these numbers. */
+export interface MazeConfig {
+  rows: number;
+  cols: number;
+  inner_mm: number;
+  wall_mm: number;
+  pitch_mm?: number;
 }
 
 export interface MazeDimensions {
@@ -99,3 +109,5 @@ export interface AutonomyState {
   goal: GridCell | null;
   scan?: ScanProgress | null;
 }
+
+export type RequestedMode = 'ESCAPE' | 'A_TO_B' | 'MANUAL' | 'SCAN';

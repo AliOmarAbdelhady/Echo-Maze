@@ -91,6 +91,12 @@
         },
         "inside_maze": {
           "type": "boolean"
+        },
+        "pose_known": {
+          "type": "boolean"
+        },
+        "pose_provisional": {
+          "type": "boolean"
         }
       }
     },
@@ -112,9 +118,22 @@
         },
         "cell_size_m": {
           "type": "number"
+        },
+        "cell_pitch_m": {
+          "type": "number"
         }
       }
     },
+    "diagnostics": {
+      "type": "object"
+    },
+    "decisions": {
+      "type": "array"
+    },
+    "last_decision": {
+      "type": ["object", "null"]
+    },
+    "maze_parts": {},
     "scan": {
       "type": [
         "object",

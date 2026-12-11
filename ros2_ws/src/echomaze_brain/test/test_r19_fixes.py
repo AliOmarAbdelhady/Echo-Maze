@@ -327,9 +327,8 @@ def test_fix2_markov_demotion_cap_at_two_events():
 # Addendum A: Perimeter Probe Case 2 Requires Pose Certainty
 # ==============================================================================
 
-def test_addendum_a_perimeter_probe_case2_requires_pose_certain():
-    """Perimeter probe Case 2 (blind after probe -> OPEN exit) requires pose_certain.
-    If pose_certain is False, the edge remains UNKNOWN and probe credit is preserved."""
+def test_addendum_a_perimeter_probe_no_echo_never_proves_open():
+    """A probe and a certain pose cannot turn a missing echo into free-space evidence."""
     maze = MazeMap(4, 4, known_border=False)
     scan = ScanExplorer(maze, (3, 0))
 
@@ -356,10 +355,9 @@ def test_addendum_a_perimeter_probe_case2_requires_pose_certain():
     # 2. Observation with pose_certain=True
     scan.observe(Pose(3, 0, Direction.NORTH), obs, pose_certain=True)
 
-    # Now promotes to OPEN exit
-    assert maze.get_wall_state(3, 0, Direction.NORTH) == WallState.OPEN
-    assert scan._evidence[key].wall is False
-    assert scan._evidence[key].certain_looks == 2
+    # A smooth/tilted wall can still produce the same no-echo observation.
+    assert maze.get_wall_state(3, 0, Direction.NORTH) == WallState.UNKNOWN
+    assert key not in scan._evidence
 
 
 # ==============================================================================

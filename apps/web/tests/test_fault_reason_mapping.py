@@ -79,19 +79,6 @@ class _BridgeStateSnapshot:
             setattr(self.bridge.state, f, v)
 
 
-class _FailedArmFuture:
-    """Future-like object mirroring a firmware ARM rejection (success=False)."""
-
-    success = False
-    message = "ERR_BAD_STATE"
-
-    def result(self):
-        return self
-
-    def done(self):
-        return True
-
-
 def _describe(page, reason: str) -> dict:
     return page.evaluate(
         """async (reason) => {
@@ -185,43 +172,3 @@ def test_manual_forward_notice_when_wall_ahead(live_stack):
         snap.restore()
 
 
-def test_recover_retries_arm_until_confirmed(live_stack):
-    """Recover waits for the CONFIRMED robot state at each step and retries a
-    rejected ARM within bounds (bug c web half): a bridge whose first two ARM
-    attempts fail must still recover to ARMED."""
-    bridge = live_stack["bridge"]
-    assert bridge is not None
-    fake = bridge.state.ros_node
-    original_call_arm = fake.call_arm
-    failures = {"left": 2}
-
-    def flaky_call_arm():
-        if failures["left"] > 0:
-            failures["left"] -= 1
-            fake._telemetry("DISARMED")
-            return _FailedArmFuture()
-        return original_call_arm()
-
-    snap = _BridgeStateSnapshot(bridge)
-    fake.call_arm = flaky_call_arm
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1366, "height": 900})
-            page.goto(live_stack["web_url"], wait_until="domcontentloaded")
-            expect(page.get_by_test_id("connection-status-pill")).to_contain_text("UI BRIDGE CONNECTED")
-
-            # open Recover from an E-STOP-latched state
-            page.get_by_test_id("btn-estop").click()
-            expect(page.get_by_test_id("robot-state-pill")).to_contain_text("FAULT_ESTOP", timeout=5000)
-            page.get_by_test_id("btn-recover").click()
-            confirm = page.get_by_test_id("recover-confirm-btn")
-            expect(confirm).to_be_visible(timeout=8000)
-            confirm.click()
-
-            # two refused ARMs, then success: the pill must end ARMED anyway
-            expect(page.get_by_test_id("robot-state-pill")).to_have_text("ARMED", timeout=15000)
-            browser.close()
-    finally:
-        fake.call_arm = original_call_arm
-        snap.restore()

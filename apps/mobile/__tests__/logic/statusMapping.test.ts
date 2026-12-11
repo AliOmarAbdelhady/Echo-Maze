@@ -5,12 +5,29 @@ import {
 } from '../../src/logic/statusMapping';
 
 describe('statusMapping', () => {
+  it('maps FAULT_LINK to the one required recovery action', () => {
+    const status = getFriendlyStatus({ robotState: 'FAULT_LINK', mode: 'MANUAL', stage: 'IDLE' });
+    expect(status.headline).toBe('Connection lost');
+    expect(status.nextAction).toContain('continues by itself');
+  });
+
+  it('shows the two-second stillness step after link-fault DISARM', () => {
+    const status = getFriendlyStatus({ robotState: 'DISARMED', mode: 'MANUAL', stage: 'IDLE', postLinkDisarm: true });
+    expect(status.headline).toBe('Keep the car still');
+    expect(status.nextAction).toContain('2 seconds');
+  });
+
+  it('explains that firmware FAULT_SENSOR can be the battery cut-off', () => {
+    const status = getFriendlyStatus({ robotState: 'FAULT_SENSOR', mode: 'MANUAL', stage: 'IDLE' });
+    expect(status.headline).toBe('Sensor or battery safety fault');
+    expect(status.nextAction).toContain('the battery');
+  });
   describe('describeFaultReason', () => {
     it('returns default wording for empty or missing reason', () => {
       const w = describeFaultReason('');
       expect(w.headline).toBe('Robot Stopped');
       expect(w.description).toBe('The robot stopped for safety.');
-      expect(w.nextAction).toBe('Press Recover to reposition and re-arm.');
+      expect(w.nextAction).toBe('Place the car again (tap its square), then pick a mission.');
     });
 
     it('maps E-STOP latched', () => {
@@ -25,7 +42,7 @@ describe('statusMapping', () => {
       expect(w.description).toBe(
         'The robot checked the maze border it could reach and every edge there has a wall, so no way out was found.',
       );
-      expect(w.nextAction).toContain('Press Recover to reposition');
+      expect(w.nextAction).toContain('Place the car again');
     });
 
     it('maps goal unreachable', () => {
@@ -70,10 +87,11 @@ describe('statusMapping', () => {
       expect(w.description).toContain('forward moves were refused several times');
     });
 
-    it('maps failed twice', () => {
+    it('maps bounded repeated failures, including the new four-attempt budget', () => {
       const w = describeFaultReason('primitive command failed twice in cell (1,2)');
-      expect(w.headline).toBe('Move Failed Twice');
-      expect(w.description).toContain('move or turn command failed twice in a row');
+      expect(w.headline).toBe('Move Failed Repeatedly');
+      expect(w.description).toContain('retried up to four times');
+      expect(describeFaultReason('TURN_L90 failed 4 times (timeout)').headline).toBe('Move Failed Repeatedly');
     });
 
     it('maps slip to Traction Lost', () => {
@@ -94,7 +112,7 @@ describe('statusMapping', () => {
       expect(w.description).toBe(
         'The robot stopped for safety. Technical reason: "motor_driver_thermal_throttling_95C"',
       );
-      expect(w.nextAction).toBe('Press Recover to reposition and re-arm.');
+      expect(w.nextAction).toBe('Place the car again (tap its square), then pick a mission.');
     });
   });
 
@@ -153,7 +171,7 @@ describe('statusMapping', () => {
       expect(status.requiresRecover).toBe(true);
     });
 
-    it('prompts Place Robot when DISARMED and not placed', () => {
+    it('prompts Place the car when DISARMED and not placed', () => {
       const input: StatusInput = {
         robotState: 'DISARMED',
         mode: 'MANUAL',
@@ -162,11 +180,11 @@ describe('statusMapping', () => {
       };
       const status = getFriendlyStatus(input);
       expect(status.severity).toBe('info');
-      expect(status.headline).toBe('Place Robot');
+      expect(status.headline).toBe('Place the car');
       expect(status.requiresRecover).toBe(false);
     });
 
-    it('prompts Arm Motors when DISARMED and already placed', () => {
+    it('says Ready (pick a mission) when DISARMED and already placed', () => {
       const input: StatusInput = {
         robotState: 'DISARMED',
         mode: 'MANUAL',
@@ -175,7 +193,7 @@ describe('statusMapping', () => {
       };
       const status = getFriendlyStatus(input);
       expect(status.severity).toBe('info');
-      expect(status.headline).toBe('Arm Motors');
+      expect(status.headline).toBe('Ready');
       expect(status.requiresRecover).toBe(false);
     });
 
@@ -418,8 +436,9 @@ describe('statusMapping', () => {
         const status = getFriendlyStatus(input);
         expect(status.severity).toBe('warning');
         expect(status.headline).toBe('Scan incomplete');
-        expect(status.description).toBe('Position uncertain: localization lost near border');
-        expect(status.nextAction).toBe('Check robot pose or press Recover.');
+        expect(status.description).toBe('The robot could not confirm which cell it is in, so it parked safely.');
+        expect(status.nextAction).toBe('Go to a cell or Escape now, or press Scan to start a fresh map.');
+        expect(status.requiresRecover).toBe(false);
       });
 
       it('surfaces SCAN_INCOMPLETE stage when disarmed', () => {
@@ -440,10 +459,51 @@ describe('statusMapping', () => {
         const status = getFriendlyStatus(input);
         expect(status.severity).toBe('warning');
         expect(status.headline).toBe('Scan incomplete');
-        expect(status.description).toBe('Scan stopped before all frontiers were explored.');
-        expect(status.nextAction).toBe('Check robot pose or press Recover.');
+        expect(status.description).toBe('Some maze edges are still unconfirmed, so the saved map is incomplete.');
+        expect(status.nextAction).toBe('Go to a cell or Escape now, or press Scan to start a fresh map.');
+        expect(status.requiresRecover).toBe(false);
       });
     });
 
+  });
+
+  describe('no maze around the car (real-car open room, 2026-12-08)', () => {
+    const base: StatusInput = {
+      robotState: 'ARMED', mode: 'SCAN', stage: 'SCAN_INCOMPLETE',
+      scan: { coverage_pct: 10, frontier_count: 3, reachable_cells: 16, surveyed_cells: 1, known_edges: 2, wall_edges: 0,
+              reason: 'Markov recovery unresolved after 5 steps' },
+    };
+    it('says "No maze detected" when no sonar sees anything within two cells', () => {
+      const s = getFriendlyStatus({ ...base, sonarMm: { front: 1506, left: 2672, right: 0 } });
+      expect(s.headline).toBe('No maze detected');
+      expect(s.nextAction).toBe('Put the car inside the maze and tap its square.');
+      expect(s.requiresRecover).toBe(true);
+    });
+    it('keeps the normal scan-incomplete message when a wall is close', () => {
+      const s = getFriendlyStatus({ ...base, sonarMm: { front: 169, left: 1200, right: 0 } });
+      expect(s.headline).toBe('Scan incomplete');
+    });
+    it('never claims "no maze" for a lost link or without sonar data', () => {
+      expect(getFriendlyStatus({ ...base, stage: 'FAULT', faultReason: 'link lost', sonarMm: { front: 0, left: 0, right: 0 } }).headline)
+        .not.toBe('No maze detected');
+      expect(getFriendlyStatus(base).headline).toBe('Scan incomplete');
+    });
+  });
+});
+
+describe('owner decision 2026-12-09: no ARM/DISARM/Recover buttons', () => {
+  it('RECONNECTING says the car continues by itself; E-STOP still wins', () => {
+    const r = getFriendlyStatus({ robotState: 'FAULT_LINK', mode: 'SCAN', stage: 'RECONNECTING', faultReason: 'link lost' } as any);
+    expect(r.headline).toBe('Reconnecting...');
+    expect(r.requiresRecover).toBe(false);
+    const e = getFriendlyStatus({ robotState: 'FAULT_ESTOP', mode: 'SCAN', stage: 'RECONNECTING' } as any);
+    expect(e.isEstopLatched).toBe(true);
+  });
+
+  it('no guidance tells the owner to press ARM, DISARM or Recover', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'src/logic/statusMapping.ts'), 'utf8');
+    expect(src).not.toMatch(/press (ARM|DISARM|Recover)\b|\bre-arm\b|Arm Motors/i);
   });
 });

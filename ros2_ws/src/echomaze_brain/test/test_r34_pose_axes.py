@@ -933,6 +933,9 @@ def test_post_turn_side_ranges_leave_the_pose_certain_only_under_the_fore_aft_ga
     monkeypatch.setattr(h, "_request_fore_aft_recentre",
                         lambda recentre_nav, mm, why: requested.append((recentre_nav.pose, mm)))
     assert nav.pose_certain is True                       # the previous state
+    # The stubbed ranges are identical before and after the TURN_180 (no rotation), which the sonar heading check
+    # rightly reads as "the car did not turn"; this test is about the fore-aft gate, not the heading check.
+    h.turn_heading_check_enabled = False
     h.fa_certain_max_sigma_mm = nav.fa_certain_max_sigma_mm = gate   # the brain's promotion sites and the look write point
     h._fa.pivots_since_anchor = 5                         # five pivots since the last front anchor: the turn lands on the cap
     with monkeypatch.context() as mp:
@@ -1215,20 +1218,19 @@ def test_fix4c_reanchor_detour_visits_nearest_mapped_wall_once_per_uncertain_epi
     assert d_ok.outcome == ScanOutcome.MOVE
 
 
-def test_fix4d_border_exit_certain_pose_rule_and_gates():
-    """FIX 4D option (2) (seed 559606 (1,3,E)): unprobed border head-on promotes OPEN with >=2 clean ('blind', None)
-    looks only when all gates pass, rejects <=20 mm readings, limits to 1 per scan, and leaves 2nd candidate UNRESOLVED."""
-    from echomaze_brain.core.scan_explorer import ScanOutcome, _edge
+def test_fix4d_border_no_echo_never_proves_open_under_any_old_gate_combination():
+    """Regression for stress seed 604: none of the former certainty, side-echo, probe,
+    or border-substitute gates can make a missing echo into occupancy evidence."""
     clean_blind = CellObservation({"F": None, "L": False, "R": False}, front_state=("blind", None), side_echo=(True, True))
     deadzone_15 = CellObservation({"F": None, "L": False, "R": False}, front_state=("blind", 15.0), side_echo=(True, True))
     no_sides = CellObservation({"F": None, "L": False, "R": False}, front_state=("blind", None), side_echo=(False, False))
     pose_b1 = Pose(1, 3, Direction.EAST)
-    pose_b2 = Pose(0, 3, Direction.EAST)
     pose_int = Pose(1, 2, Direction.EAST)
 
-    # Missing single conditions must NOT promote OPEN
+    # Every former gate combination remains UNKNOWN after repeated looks.
     for kwargs in (
         dict(pose=pose_b1, obs=clean_blind, pose_certain=False, sigma_fa=65.0, sigma_lat=15.0),
+        dict(pose=pose_b1, obs=clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0),
         dict(pose=pose_b1, obs=clean_blind, pose_certain=True, sigma_fa=90.0, sigma_lat=15.0),
         dict(pose=pose_b1, obs=clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=100.0),
         dict(pose=pose_b1, obs=no_sides, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0),
@@ -1247,31 +1249,9 @@ def test_fix4d_border_exit_certain_pose_rule_and_gates():
     s_int.observe(pose_int, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0)
     assert s_int._border_substitute_edge is None
 
-    # Positive 559606 case: 1st look stays UNKNOWN; 2nd clean ('blind', None) look promotes OPEN + logs rule
-    maze = MazeMap(4, 4, known_border=False)
-    scan = ScanExplorer(maze, (1, 3))
-    scan.edge_log.clear()
-    scan.observe(pose_b1, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0)
-    assert maze.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN
-    scan.observe(pose_b1, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0)
-    assert maze.get_wall_state(1, 3, Direction.EAST) == WallState.OPEN
-    assert scan.exits() == [(1, 3, Direction.EAST)]
-    assert any("via border_exit_certain_pose" in ln for ln in scan.edge_log)
 
-    # 2nd border candidate in the SAME scan stays UNRESOLVED (never OPEN) and is logged
-    maze.set_wall(1, 3, Direction.NORTH, WallState.OPEN, confidence=1.0)
-    scan.edge_log.clear()
-    scan.observe(pose_b2, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0)
-    scan.observe(pose_b2, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0)
-    assert maze.get_wall_state(0, 3, Direction.EAST) == WallState.UNKNOWN
-    assert _edge(0, 3, Direction.EAST) in scan._unresolved_non_frontier
-    assert any("withheld/UNRESOLVED: border_exit_certain_pose" in ln for ln in scan.edge_log)
-    assert scan.decide(pose_b2, pose_certain=True).outcome != ScanOutcome.REOBSERVE
-
-
-def test_fix4d_why_feed_emits_rule_border_exit_certain_pose(make, monkeypatch):
-    """FIX 4D why-feed: promoting a border exit via border_exit_certain_pose emits a decision record
-    with decided_by='rule:border_exit_certain_pose'."""
+def test_no_echo_does_not_emit_border_exit_open_decision(make, monkeypatch):
+    """The brain decision feed must not claim a border exit from no-echo evidence."""
     h, maze, scan, nav = _fa_brain(make, monkeypatch, Pose(1, 3, Direction.EAST))
     h._fa.sigma_mm = 65.0
     h._fa.sigma_lat_mm = 15.0
@@ -1291,17 +1271,13 @@ def test_fix4d_why_feed_emits_rule_border_exit_certain_pose(make, monkeypatch):
     with h._lock:
         h._latest_obs = obs
     h._test_tick()
-    assert maze.get_wall_state(1, 3, Direction.EAST) == WallState.OPEN
+    assert maze.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN
     records = [e for e in h._decision_log if e.get("evidence", {}).get("decided_by") == "rule:border_exit_certain_pose"]
-    assert len(records) == 1
-    assert records[0]["action"] == "EDGE_OPEN"
-    assert records[0]["outcome"] == "BORDER_EXIT"
+    assert records == []
 
 
-def test_fix4d_guard_blocks_close_front_per_visit_heading_and_blanking_active():
-    """FIX 4D guard: any front reading <= 60 mm on this heading in this cell visit (or blanking active)
-    withholds border_exit_certain_pose and logs the reason; >= 300 mm still promotes D as before."""
-    from echomaze_brain.core.scan_explorer import ScanOutcome
+def test_fix4d_no_echo_remains_unknown_across_close_front_blanking_and_visits():
+    """Close-front history, blanking, a far recent reading, or a new visit cannot turn no echo into OPEN."""
     clean_blind = CellObservation({"F": None, "L": False, "R": False}, front_state=("blind", None), side_echo=(True, True))
     pose_e = Pose(1, 3, Direction.EAST)
 
@@ -1311,7 +1287,6 @@ def test_fix4d_guard_blocks_close_front_per_visit_heading_and_blanking_active():
     s1.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, recent_front_mm=15.0)
     s1.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, recent_front_mm=None)
     assert m1.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN
-    assert any("border_exit_certain_pose withheld:" in ln and "15.0 mm <= 60 mm" in ln for ln in s1.edge_log)
 
     # 2. Blanking heuristic active alone also withholds D and logs the reason
     m2 = MazeMap(4, 4, known_border=False)
@@ -1319,7 +1294,6 @@ def test_fix4d_guard_blocks_close_front_per_visit_heading_and_blanking_active():
     s2.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, blanking_active=True)
     s2.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, blanking_active=True)
     assert m2.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN
-    assert any("border_exit_certain_pose withheld:" in ln and "blanking heuristic active" in ln for ln in s2.edge_log)
 
     # 3. Prior close echo on another heading (SOUTH wall 52 mm) does NOT block exit heading (EAST) in same cell visit
     m3 = MazeMap(4, 4, known_border=False)
@@ -1328,8 +1302,7 @@ def test_fix4d_guard_blocks_close_front_per_visit_heading_and_blanking_active():
                pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, recent_front_mm=52.0)
     s3.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, recent_front_mm=300.0)
     s3.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, recent_front_mm=300.0)
-    assert m3.get_wall_state(1, 3, Direction.EAST) == WallState.OPEN
-    assert any("via border_exit_certain_pose" in ln for ln in s3.edge_log)
+    assert m3.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN
 
     # 4. Returning to the cell in a new visit clears the prior visit's close-front memory
     m4 = MazeMap(4, 4, known_border=False)
@@ -1340,12 +1313,10 @@ def test_fix4d_guard_blocks_close_front_per_visit_heading_and_blanking_active():
     s4.record_traversal(1, 2, Direction.EAST)
     s4.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, recent_front_mm=None)
     s4.observe(pose_e, clean_blind, pose_certain=True, sigma_fa=65.0, sigma_lat=15.0, recent_front_mm=None)
-    assert m4.get_wall_state(1, 3, Direction.EAST) == WallState.OPEN
-    assert s4.decide(pose_e, pose_certain=True).outcome != ScanOutcome.REOBSERVE
+    assert m4.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN
 
 
-def test_fix4d_guard_brain_node_recent_front_15mm_blocks_d(make, monkeypatch):
-    """FIX 4D guard on BrainNode: h._recent_front_mm()=15 mm blocks D even after reading drops to None, and logs reason."""
+def test_brain_node_recent_front_15mm_keeps_blind_border_unknown(make, monkeypatch):
     obs = CellObservation(
         {"L": False, "F": None, "R": False},
         heading=Direction.EAST,
@@ -1365,11 +1336,9 @@ def test_fix4d_guard_brain_node_recent_front_15mm_blocks_d(make, monkeypatch):
             h1._latest_obs = obs
         h1._test_tick()
     assert m1.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN
-    assert any("border_exit_certain_pose withheld:" in ln for ln in h1.log.lines)
 
 
-def test_fix4d_guard_brain_node_recent_front_300mm_allows_d(make, monkeypatch):
-    """FIX 4D guard on BrainNode: h._recent_front_mm()=300 mm (> 60 mm) promotes border exit via D as before."""
+def test_brain_node_recent_front_300mm_still_keeps_no_echo_unknown(make, monkeypatch):
     obs = CellObservation(
         {"L": False, "F": None, "R": False},
         heading=Direction.EAST,
@@ -1387,4 +1356,4 @@ def test_fix4d_guard_brain_node_recent_front_300mm_allows_d(make, monkeypatch):
         with h2._lock:
             h2._latest_obs = obs
         h2._test_tick()
-    assert m2.get_wall_state(1, 3, Direction.EAST) == WallState.OPEN
+    assert m2.get_wall_state(1, 3, Direction.EAST) == WallState.UNKNOWN

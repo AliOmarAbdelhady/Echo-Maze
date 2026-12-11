@@ -43,7 +43,7 @@ class MockSimPlant:
     def __init__(self, udp_port: int):
         self.udp_port = udp_port
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.settimeout(0.05)
+        self.sock.setblocking(False)
 
         self.front_mm = 500
         self.left_mm = 200
@@ -60,6 +60,8 @@ class MockSimPlant:
         self.latest_pwmL = 0
         self.latest_pwmR = 0
         self.last_out_time = 0.0
+        self.last_zero_time = 0.0
+        self.output_packets_received = 0
 
         self.running = False
         self.thread: Optional[threading.Thread] = None
@@ -96,16 +98,25 @@ class MockSimPlant:
             except Exception:
                 pass
 
-            # Receive 4-byte motor output datagram from native_sim
-            try:
-                data, _ = self.sock.recvfrom(64)
+            # Drain every queued output and expose the newest command. native_sim
+            # writes at the same nominal 100 Hz cadence as this thread; receiving
+            # only one packet per loop lets any scheduler jitter accumulate an
+            # unbounded queue of stale non-zero PWM and produces false watchdog
+            # failures late in a multi-trial run.
+            while self.running:
+                try:
+                    data, _ = self.sock.recvfrom(64)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
                 if len(data) >= 4:
+                    received_at = time.monotonic()
                     self.latest_pwmL, self.latest_pwmR = struct.unpack("<hh", data[:4])
-                    self.last_out_time = time.time()
-            except socket.timeout:
-                pass
-            except Exception:
-                pass
+                    self.last_out_time = received_at
+                    self.output_packets_received += 1
+                    if self.latest_pwmL == 0 and self.latest_pwmR == 0:
+                        self.last_zero_time = received_at
 
             time.sleep(0.01)  # 100 Hz simulation cadence
 
@@ -113,12 +124,23 @@ class MockSimPlant:
 class SimHarness:
     """Manages virtual ESP32 process, mock plant, and client connections."""
 
-    _port_counter = 8000
+    @staticmethod
+    def _unused_loopback_port(socket_type: int) -> int:
+        # Ask the kernel instead of walking 8002, 8004, ...: the full suite's
+        # 40th fixture reached the live stack's conventional port 8080 and the
+        # bridge client connected to that unrelated service. The socket cannot
+        # stay reserved because native_sim must bind it, but the loopback-only
+        # close/bind window is much smaller and also works with parallel tests.
+        probe = socket.socket(socket.AF_INET, socket_type)
+        try:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+        finally:
+            probe.close()
 
     def __init__(self):
-        SimHarness._port_counter += 2
-        self.tcp_port = SimHarness._port_counter
-        self.udp_port = SimHarness._port_counter + 1
+        self.tcp_port = self._unused_loopback_port(socket.SOCK_STREAM)
+        self.udp_port = self._unused_loopback_port(socket.SOCK_DGRAM)
 
         self.proc: Optional[subprocess.Popen] = None
         self.plant: Optional[MockSimPlant] = None
@@ -439,16 +461,50 @@ def test_watchdog_cutoff_within_350ms_over_50_trials(harness: SimHarness):
 
         deadline = last_frame_at + 0.350
         while time.monotonic() < deadline:
-            if harness.plant.latest_pwmL == 0 and harness.plant.latest_pwmR == 0:
-                cutoff_ms.append((time.monotonic() - last_frame_at) * 1000.0)
+            zero_at = harness.plant.last_zero_time
+            if zero_at >= last_frame_at:
+                cutoff_ms.append((zero_at - last_frame_at) * 1000.0)
                 break
             time.sleep(0.001)
         else:
-            pytest.fail(f"Trial {trial + 1}: PWM remained non-zero after 350 ms")
+            # The assertion thread itself may resume just after the deadline.
+            # Judge the timestamp recorded by the independent UDP receiver,
+            # never the lateness of this polling loop.
+            zero_at = harness.plant.last_zero_time
+            if last_frame_at <= zero_at <= deadline:
+                cutoff_ms.append((zero_at - last_frame_at) * 1000.0)
+            else:
+                pytest.fail(
+                    f"Trial {trial + 1}: no zero-PWM output arrived within 350 ms "
+                    f"(last zero {(zero_at - last_frame_at) * 1000.0:.1f} ms from frame)"
+                )
 
     print(f"watchdog 50-trial last-frame-to-zero maximum: {max(cutoff_ms):.2f} ms")
     assert max(cutoff_ms) <= 350.0
     client.close()
+
+
+def test_mock_plant_drains_udp_output_burst_to_latest_command():
+    """A delayed mock-plant iteration must not replay a stale PWM queue."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+    server.settimeout(1.0)
+    plant = MockSimPlant(server.getsockname()[1])
+    plant.start()
+    try:
+        _, plant_address = server.recvfrom(64)
+        for pwm in range(1, 65):
+            server.sendto(struct.pack("<hh", pwm, pwm), plant_address)
+        server.sendto(struct.pack("<hh", 0, 0), plant_address)
+
+        deadline = time.monotonic() + 0.15
+        while plant.output_packets_received < 65 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert plant.output_packets_received >= 65
+        assert (plant.latest_pwmL, plant.latest_pwmR) == (0, 0)
+    finally:
+        plant.stop()
+        server.close()
 
 
 def test_heartbeat_only_10hz_for_10_seconds_and_wheel_lease(harness: SimHarness):

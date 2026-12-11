@@ -4,6 +4,8 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include "core/hal/iimu.h"
+#include "core/gyro_bias_estimator.h"
+#include "robot_config.h"
 #include "pins.h"
 
 namespace echomaze {
@@ -23,8 +25,11 @@ public:
     /**
      * Updates gyro reading and integrates yaw heading.
      * @param dtSeconds Elapsed time since last call in seconds.
+     * @param motorsOff True while the robot cannot be driving (DISARMED / FAULT): the gyro
+     *        bias is then re-estimated from steady windows (zero angular rate update).
      */
-    void update(float dtSeconds);
+    void update(float dtSeconds, bool motorsOff = false);
+    float getGyroZBiasLsb() const { return gyroZBias_; }
 
     int16_t getHeadingCdeg() override { return headingCdeg_; }
     int16_t getGyroZ() override { return gyroZ_; }
@@ -47,7 +52,12 @@ private:
     int16_t accelY_;
 
     float gyroZBias_;
+    core::GyroBiasEstimator zaru_{config::GYRO_ZARU_WINDOW_SAMPLES, config::GYRO_ZARU_MAX_STD_LSB};
+    float lastLoggedBias_ = 0.0f;
     float integratedYaw_;
+    int64_t lastReadUs_ = 0;          // time of the previous successful gyro read (measured-dt integration)
+    bool haveLastRead_ = false;
+    uint32_t clippedSamples_ = 0;     // gyro Z samples at full scale since boot
     bool initialized_;
     uint32_t consecutiveFailures_;
 };

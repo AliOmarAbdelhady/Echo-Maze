@@ -21,7 +21,6 @@ import numpy as np
 
 from .types import CellObservation, Direction, PlannedAction, Pose, Primitive, WallState
 from .maze_map import MazeMap
-from .repo_paths import ACOUSTIC_MODEL_DEFAULT
 
 logger = logging.getLogger("echomaze_brain.markov_localizer")
 
@@ -46,20 +45,24 @@ class MarkovGridLocalizer:
         cols: int,
         cell_pitch_mm: float = 365.0,
         far_echo_k0_two_hypothesis: bool = True,
-        ml_acoustic_model_path: Optional[str] = ACOUSTIC_MODEL_DEFAULT,
-        ml_acoustic_weight: float = 0.0,
-        ml_acoustic_shadow: bool = False,
+        gap_shift_mm: float = 0.0,
     ):
         self.rows = int(rows)
         self.cols = int(cols)
         self.pitch = float(cell_pitch_mm)
+        # Expected readings, tuned on the reference maze (350 inside / 365 pitch) and moved with the owner's
+        # geometry (core/geometry.py): a centred robot's own walls are gap_shift farther away, the next cell's
+        # wall one pitch beyond, and "open" starts ~0.55 pitch past the near wall.
+        shift = float(gap_shift_mm)
+        self.front_wall_mm = 61.0 + shift
+        self.side_wall_mm = 100.0 + shift
+        self.side_open_mm = self.side_wall_mm + self.pitch
+        self.front_near_max_mm = 180.0 + shift
+        self.side_near_max_mm = 200.0 + shift
+        self.open_min_mm = self.side_wall_mm + 200.0 * self.pitch / 365.0
+        self.open_contradiction_mm = 140.0 + shift
         self.far_echo_k0_two_hypothesis = bool(far_echo_k0_two_hypothesis)
-        self.ml_acoustic_model_path = ml_acoustic_model_path
-        self.ml_acoustic_weight = float(ml_acoustic_weight)
-        self.ml_acoustic_shadow = bool(ml_acoustic_shadow)
         self.markov_log: List[str] = []
-        self._ml_evaluator = None
-        self._ml_evaluator_failed = False
         # Shape: (rows, cols, 4) where index 4 corresponds to Direction(0..3)
         self.P = np.zeros((self.rows, self.cols, 4), dtype=np.float64)
         self._believed_pose: Optional[Pose] = None
@@ -269,61 +272,6 @@ class MarkovGridLocalizer:
             self.P = self._prev_P.copy()
             self._believed_pose = getattr(self, "_prev_believed_pose", None)
 
-    def _get_ml_evaluator(self):
-        """Lazily load AcousticTreeEvaluator. If missing/invalid, logs a warning once and returns None."""
-        if self._ml_evaluator is not None:
-            return self._ml_evaluator
-        if self._ml_evaluator_failed:
-            return None
-        if not self.ml_acoustic_model_path:
-            return None
-        try:
-            from .ml_sensor_model import AcousticTreeEvaluator
-            self._ml_evaluator = AcousticTreeEvaluator(self.ml_acoustic_model_path)
-            return self._ml_evaluator
-        except Exception as e:
-            self._ml_evaluator_failed = True
-            warn_msg = f"[ML] Failed to load acoustic model from {self.ml_acoustic_model_path}: {e}; falling back to hand rules"
-            logger.warning(warn_msg)
-            self.markov_log.append(warn_msg)
-            return None
-
-    def _ml_channel_likelihood(
-        self,
-        r: int,
-        c: int,
-        dir_f: Direction,
-        p_ml: Dict[str, float],
-        maze_map: MazeMap,
-        scan_evidence: Optional[dict],
-    ) -> float:
-        """
-        Likelihood of candidate edge ahead from learned ML acoustic classifier.
-        UNKNOWN edges return 0.90 (neutral, matching rules).
-        Confirmed WALL returns max(p_wall, 1e-4).
-        Confirmed OPEN returns max(p_open + p_graze, 1e-4).
-        """
-        st = WallState.UNKNOWN
-        conf = 0.0
-        if scan_evidence is not None:
-            ev = scan_evidence.get(_edge_key(r, c, dir_f))
-            if ev is not None and ev.certain_looks >= 2:
-                st = WallState.WALL if ev.wall else WallState.OPEN
-                conf = 1.0
-
-        if st == WallState.UNKNOWN:
-            st, conf = maze_map.get_wall(r, c, dir_f)
-
-        if st == WallState.UNKNOWN:
-            return 0.90
-
-        if st == WallState.WALL and conf >= 0.8:
-            return max(float(p_ml.get("WALL", 0.0)), 1e-4)
-        elif st == WallState.OPEN and conf >= 0.8:
-            return max(float(p_ml.get("OPEN", 0.0)) + float(p_ml.get("GRAZE", 0.0)), 1e-4)
-
-        return 1.0
-
     def update(
         self,
         obs: CellObservation,
@@ -348,7 +296,7 @@ class MarkovGridLocalizer:
         if obs.front_state and obs.front_state[0] == "echo":
             front_mm = obs.front_state[1]
         elif obs.walls.get("F") is True:
-            front_mm = 61.0
+            front_mm = self.front_wall_mm
         elif obs.walls.get("F") is False:
             front_mm = 1000.0
 
@@ -357,129 +305,34 @@ class MarkovGridLocalizer:
         if obs.side_mm:
             left_mm, right_mm = obs.side_mm
         if left_mm is None and "L" in obs.walls:
-            left_mm = 100.0 if obs.walls["L"] is True else (465.0 if obs.walls["L"] is False else None)
+            left_mm = self.side_wall_mm if obs.walls["L"] is True else (self.side_open_mm if obs.walls["L"] is False else None)
         if right_mm is None and "R" in obs.walls:
-            right_mm = 100.0 if obs.walls["R"] is True else (465.0 if obs.walls["R"] is False else None)
+            right_mm = self.side_wall_mm if obs.walls["R"] is True else (self.side_open_mm if obs.walls["R"] is False else None)
 
         heading_obs = obs.heading
 
-        evaluator = None
-        p_ml = None
-        if self.ml_acoustic_shadow or self.ml_acoustic_weight > 0.0:
-            evaluator = self._get_ml_evaluator()
-            if evaluator is not None:
-                from .ml_sensor_model import extract_acoustic_features
-                feats = extract_acoustic_features(obs)
-                p_ml = evaluator.predict_proba(feats, use_calibration=True)
+        for r in range(self.rows):
+            for c in range(self.cols):
+                for h in range(4):
+                    if self.P[r, c, h] <= 0.0:
+                        continue
 
-        if self.ml_acoustic_shadow and evaluator is not None and p_ml is not None:
-            # Shadow mode: compute rules, ML, and blend without altering behaviour (state tracks rules)
-            w = self.ml_acoustic_weight if self.ml_acoustic_weight > 0.0 else 0.5
-            P_rules = self.P.copy()
-            P_ml = self.P.copy()
-            P_blend = self.P.copy()
+                    # Gyro heading likelihood
+                    l_h = 1.0
+                    if heading_obs is not None:
+                        l_h = 0.98 if h == int(heading_obs) else 0.02
 
-            for r in range(self.rows):
-                for c in range(self.cols):
-                    for h in range(4):
-                        if self.P[r, c, h] <= 0.0:
-                            continue
+                    dir_f = Direction(h)
+                    dir_l = dir_f.turn_left()
+                    dir_r = dir_f.turn_right()
 
-                        l_h = 1.0
-                        if heading_obs is not None:
-                            l_h = 0.98 if h == int(heading_obs) else 0.02
+                    l_f = self._channel_likelihood("F", r, c, dir_f, front_mm, maze_map, scan_evidence)
+                    l_l = self._channel_likelihood("L", r, c, dir_l, left_mm, maze_map, scan_evidence)
+                    l_r = self._channel_likelihood("R", r, c, dir_r, right_mm, maze_map, scan_evidence)
 
-                        dir_f = Direction(h)
-                        dir_l = dir_f.turn_left()
-                        dir_r = dir_f.turn_right()
+                    self.P[r, c, h] *= (l_h * l_f * l_l * l_r)
 
-                        l_f_rule = self._channel_likelihood("F", r, c, dir_f, front_mm, maze_map, scan_evidence)
-                        l_l = self._channel_likelihood("L", r, c, dir_l, left_mm, maze_map, scan_evidence)
-                        l_r = self._channel_likelihood("R", r, c, dir_r, right_mm, maze_map, scan_evidence)
-
-                        l_f_ml = self._ml_channel_likelihood(r, c, dir_f, p_ml, maze_map, scan_evidence)
-                        l_f_blend = (1.0 - w) * l_f_rule + w * l_f_ml
-
-                        P_rules[r, c, h] *= (l_h * l_f_rule * l_l * l_r)
-                        P_ml[r, c, h] *= (l_h * l_f_ml * l_l * l_r)
-                        P_blend[r, c, h] *= (l_h * l_f_blend * l_l * l_r)
-
-            # Normalise copies to locate top candidate for shadow logging
-            sr = np.sum(P_rules)
-            sm = np.sum(P_ml)
-            sb = np.sum(P_blend)
-            pr_norm = P_rules / sr if sr > 0 else P_rules
-            pm_norm = P_ml / sm if sm > 0 else P_ml
-            pb_norm = P_blend / sb if sb > 0 else P_blend
-
-            idx_rules = np.unravel_index(np.argmax(pr_norm), pr_norm.shape)
-            idx_ml = np.unravel_index(np.argmax(pm_norm), pm_norm.shape)
-            idx_blend = np.unravel_index(np.argmax(pb_norm), pb_norm.shape)
-
-            shadow_msg = (
-                f"[ML] shadow step {self._update_steps}: "
-                f"rules top=({idx_rules[0]},{idx_rules[1]},{idx_rules[2]}) "
-                f"ml top=({idx_ml[0]},{idx_ml[1]},{idx_ml[2]}) "
-                f"blend top=({idx_blend[0]},{idx_blend[1]},{idx_blend[2]})"
-            )
-            logger.info(shadow_msg)
-            self.markov_log.append(shadow_msg)
-
-            self.P = P_rules
-            self._normalize()
-
-        elif self.ml_acoustic_weight > 0.0 and evaluator is not None and p_ml is not None:
-            # Active ML blend mode
-            w = self.ml_acoustic_weight
-            for r in range(self.rows):
-                for c in range(self.cols):
-                    for h in range(4):
-                        if self.P[r, c, h] <= 0.0:
-                            continue
-
-                        l_h = 1.0
-                        if heading_obs is not None:
-                            l_h = 0.98 if h == int(heading_obs) else 0.02
-
-                        dir_f = Direction(h)
-                        dir_l = dir_f.turn_left()
-                        dir_r = dir_f.turn_right()
-
-                        l_f_rule = self._channel_likelihood("F", r, c, dir_f, front_mm, maze_map, scan_evidence)
-                        l_l = self._channel_likelihood("L", r, c, dir_l, left_mm, maze_map, scan_evidence)
-                        l_r = self._channel_likelihood("R", r, c, dir_r, right_mm, maze_map, scan_evidence)
-
-                        l_f_ml = self._ml_channel_likelihood(r, c, dir_f, p_ml, maze_map, scan_evidence)
-                        l_f_blend = (1.0 - w) * l_f_rule + w * l_f_ml
-
-                        self.P[r, c, h] *= (l_h * l_f_blend * l_l * l_r)
-
-            self._normalize()
-
-        else:
-            # Standard rules update (w=0 or evaluator unavailable)
-            for r in range(self.rows):
-                for c in range(self.cols):
-                    for h in range(4):
-                        if self.P[r, c, h] <= 0.0:
-                            continue
-
-                        # Gyro heading likelihood
-                        l_h = 1.0
-                        if heading_obs is not None:
-                            l_h = 0.98 if h == int(heading_obs) else 0.02
-
-                        dir_f = Direction(h)
-                        dir_l = dir_f.turn_left()
-                        dir_r = dir_f.turn_right()
-
-                        l_f = self._channel_likelihood("F", r, c, dir_f, front_mm, maze_map, scan_evidence)
-                        l_l = self._channel_likelihood("L", r, c, dir_l, left_mm, maze_map, scan_evidence)
-                        l_r = self._channel_likelihood("R", r, c, dir_r, right_mm, maze_map, scan_evidence)
-
-                        self.P[r, c, h] *= (l_h * l_f * l_l * l_r)
-
-            self._normalize()
+        self._normalize()
 
     def _channel_likelihood(
         self,
@@ -512,30 +365,30 @@ class MarkovGridLocalizer:
             return 0.90
 
         is_front = (channel == "F")
-        exp_wall_mm = 61.0 if is_front else 100.0
+        exp_wall_mm = self.front_wall_mm if is_front else self.side_wall_mm
         sigma = 35.0
 
         if st == WallState.WALL and conf >= 0.8:
             if obs_mm is None:
                 # Expected near wall, but no echo returned -> penalty
                 return 1e-4
-            if is_front and obs_mm <= 180.0:
+            if is_front and obs_mm <= self.front_near_max_mm:
                 diff = obs_mm - exp_wall_mm
                 return 0.95 * math.exp(-(diff ** 2) / (2.0 * (sigma ** 2))) + 0.05
-            elif not is_front and obs_mm <= 200.0:
+            elif not is_front and obs_mm <= self.side_near_max_mm:
                 diff = obs_mm - exp_wall_mm
                 return 0.95 * math.exp(-(diff ** 2) / (2.0 * (sigma ** 2))) + 0.05
-            elif obs_mm > 300.0:
+            elif obs_mm > self.open_min_mm:
                 # Contradicts confirmed wall: expected wall, observed open
                 return 1e-4
             else:
                 return 0.10
 
         elif st == WallState.OPEN and conf >= 0.8:
-            if obs_mm is None or obs_mm > 300.0:
+            if obs_mm is None or obs_mm > self.open_min_mm:
                 # Open corridor expected, open observed
                 return 0.90
-            elif obs_mm <= 140.0:
+            elif obs_mm <= self.open_contradiction_mm:
                 # Expected open, but observed near wall -> contradiction penalty
                 return 1e-4
             else:
@@ -607,9 +460,9 @@ class MarkovGridLocalizer:
             if ch == "F":
                 if obs.front_state and obs.front_state[0] == "echo":
                     val = obs.front_state[1]
-                    if val is not None and val <= 180.0:
+                    if val is not None and val <= self.front_near_max_mm:
                         obs_sees_wall = True
-                    elif val is not None and val > 300.0:
+                    elif val is not None and val > self.open_min_mm:
                         obs_sees_open = True
                 elif obs.walls.get("F") is True:
                     obs_sees_wall = True
@@ -619,9 +472,9 @@ class MarkovGridLocalizer:
                 idx = 0 if ch == "L" else 1
                 if obs.side_mm and obs.side_mm[idx] is not None:
                     val = obs.side_mm[idx]
-                    if val is not None and val <= 200.0:
+                    if val is not None and val <= self.side_near_max_mm:
                         obs_sees_wall = True
-                    elif val is not None and val > 300.0:
+                    elif val is not None and val > self.open_min_mm:
                         obs_sees_open = True
                 elif obs.walls.get(ch) is True:
                     obs_sees_wall = True
@@ -808,7 +661,7 @@ class MarkovGridLocalizer:
                         elif (
                             obs.front_state[0] == "echo"
                             and obs.front_state[1] is not None
-                            and (obs.front_state[1] >= 300.0 or obs.walls.get("F") is False)
+                            and (obs.front_state[1] >= self.open_min_mm or obs.walls.get("F") is False)
                         ):
                             is_echo_far = True
                     elif obs.walls.get("F") is False:

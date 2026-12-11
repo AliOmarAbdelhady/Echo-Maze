@@ -1,4 +1,4 @@
-"""POST /api/brain/realign ('Place robot'): fail closed, only while DISARMED, truthful about refusals."""
+"""POST /api/brain/realign ('Place robot'): fail closed, never disarms (always armed), truthful about refusals."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,7 +19,7 @@ class _Fut:
 
 class RealignNode:
     def __init__(self, reply=None, unavailable=False, hang=False):
-        self.calls, self.reply, self.unavailable, self.hang = [], reply or (True, "placed at (1,2) facing E; ARM now"), unavailable, hang
+        self.calls, self.reply, self.unavailable, self.hang = [], reply or (True, "placed at (1,2) facing E; pick a mission"), unavailable, hang
 
     def call_realign(self, r, c, h):
         self.calls.append((r, c, h))
@@ -78,18 +78,57 @@ def test_brain_timeout_is_504(make_client, monkeypatch):
     assert r.status_code == 504
 
 
-def test_armed_is_refused_locally_without_calling_the_brain(make_client):
+def test_armed_car_is_placed_without_disarming(make_client):
+    """Owner decision 2026-12-09: the car is always armed; Place never disarms it."""
     node = RealignNode()
+    disarms = []
+    node.call_disarm = lambda: disarms.append(1) or _Fut(True, "disarmed")
     with make_client(node) as c:
-        state.armed = True
+        state.armed, state.robot_state = True, "ARMED"
         r = c.post("/api/brain/realign", json=BODY)
-    assert r.status_code == 409 and "DISARM" in r.json()["detail"] and node.calls == []
+    assert r.status_code == 200, r.text
+    assert disarms == [] and node.calls == [(1, 2, 1)] and state.armed is True
 
 
-def test_brain_refusal_is_409_with_its_message(make_client):
-    with make_client(RealignNode(reply=(False, "realign refused: robot state is FAULT_LINK; DISARM first, then place the robot"))) as c:
+def test_a_run_still_stopping_is_retried_until_the_brain_accepts(make_client):
+    node = RealignNode()
+    replies = [(False, "realign refused: a run is still stopping; try again in a moment"),
+               (False, "realign refused: no fresh heading from the car yet; try again in a moment")]
+    orig = node.call_realign
+    node.call_realign = lambda r, c, h: _Fut(*replies.pop(0)) if replies else orig(r, c, h)
+    with make_client(node) as c:
+        state.armed, state.robot_state = True, "ARMED"
         r = c.post("/api/brain/realign", json=BODY)
-    assert r.status_code == 409 and "FAULT_LINK" in r.json()["detail"]
+    assert r.status_code == 200, r.text and replies == []
+
+
+def test_place_after_an_estop_re_arms_first(make_client, monkeypatch):
+    import echomaze_ui_bridge.server as srv
+    node = RealignNode()
+    sent = []
+
+    async def fake_disarm():
+        sent.append("DISARM")
+
+    async def fake_arm():
+        sent.append("ARM")
+        state.armed, state.robot_state = True, "ARMED"
+    monkeypatch.setattr(srv, "post_disarm", fake_disarm)
+    monkeypatch.setattr(srv, "post_arm", fake_arm)
+    node.call_arm = lambda: None
+    with make_client(node) as c:
+        state.armed, state.robot_state = False, "FAULT_ESTOP"
+        r = c.post("/api/brain/realign", json=BODY)
+    assert r.status_code == 200, r.text
+    assert sent == ["DISARM", "ARM"] and node.calls == [(1, 2, 1)]
+
+
+def test_brain_refusal_is_409_with_its_message(make_client, monkeypatch):
+    import echomaze_ui_bridge.server as srv
+    monkeypatch.setattr(srv, "PLACE_STOP_WAIT_S", 0.0)
+    with make_client(RealignNode(reply=(False, "realign refused: the car is FAULT_ESTOP; wait until it is connected"))) as c:
+        r = c.post("/api/brain/realign", json=BODY)
+    assert r.status_code == 409 and "FAULT_ESTOP" in r.json()["detail"]
 
 
 @pytest.mark.parametrize("body", [

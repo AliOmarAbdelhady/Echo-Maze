@@ -17,6 +17,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 from echomaze_proto.codec import encode_frame, decode_frame
 from echomaze_proto.constants import (
+    Capability,
     MsgId,
     PrimitiveFailReason,
     PrimitiveType,
@@ -28,6 +29,8 @@ from echomaze_proto.messages import (
     BaseMessage,
     HelloMsg,
     HelloAckMsg,
+    SetGeometryMsg,
+    CmdHornMsg,
     HeartbeatMsg,
     ArmMsg,
     DisarmMsg,
@@ -45,7 +48,7 @@ from echomaze_proto.messages import (
 logger = logging.getLogger("echomaze_bridge.tcp_client")
 
 LINK_LOST_REASON = 6  # PrimitiveFailReason.LINK_LOST (protocol/echomaze_proto/constants.py)
-MIN_HEADING_PROTOCOL_MINOR = PROTOCOL_MINOR_VERSION  # v2.2 changed CELL_OBS.heading to ARM-relative CCW k
+MIN_HEADING_PROTOCOL_MINOR = 2  # v2.2 changed CELL_OBS.heading to ARM-relative CCW k (v2.3 firmware is compatible)
 
 # What paces the heartbeat that feeds the firmware link watchdog (200 ms of the firmware's own clock):
 #   "wall":     a dedicated thread at heartbeat_hz wall time - the hardware path (ESP32 millis() is wall time).
@@ -97,6 +100,7 @@ class EchoMazeTcpClient:
         self._lock = threading.Lock()
         self._running = False
         self._connected = False
+        self.fw_capabilities = 0
         self._protocol_error: Optional[str] = None
         self._worker_thread: Optional[threading.Thread] = None
         self._heartbeat_thread: Optional[threading.Thread] = None
@@ -311,6 +315,7 @@ class EchoMazeTcpClient:
                     f"{MIN_HEADING_PROTOCOL_MINOR} or newer"
                 )
             self._protocol_error = None
+            self.fw_capabilities = int(msg.capabilities)
             self._connected = True
             logger.info("Compatible HELLO_ACK: fw %d.%d.%d, caps 0x%04X",
                         msg.fw_version_major, msg.fw_version_minor, msg.fw_version_patch, msg.capabilities)
@@ -381,6 +386,29 @@ class EchoMazeTcpClient:
         if not self._connected:
             return False
         return self.send_message(ArmMsg(session_id=session_id))
+
+    @property
+    def supports_geometry(self) -> bool:
+        return bool(self.fw_capabilities & int(Capability.GEOMETRY))
+
+    def send_geometry(self, inner_mm: int, pitch_mm: int) -> bool:
+        """v2.3 SET_GEOMETRY: the owner's cell size. False when not connected or the firmware predates v2.3."""
+        if not self._connected or not self.supports_geometry:
+            return False
+        return self.send_message(SetGeometryMsg(inner_mm=int(round(inner_mm)), pitch_mm=int(round(pitch_mm))))
+
+    @property
+    def supports_horn(self) -> bool:
+        """v2.4 firmware with a buzzer fitted advertises CAP_HORN."""
+        return bool(self.fw_capabilities & int(Capability.HORN))
+
+    def send_horn(self, on: bool, ttl_ms: int) -> bool:
+        """v2.4 CMD_HORN: on=True sounds the horn for ttl_ms (the firmware clamps it to 1..1000 ms) unless
+        renewed; on=False silences it. False when not connected or the firmware has no horn."""
+        if not self._connected or not self.supports_horn:
+            return False
+        ttl = max(0, min(0xFFFF, int(ttl_ms))) if on else 0
+        return self.send_message(CmdHornMsg(on=1 if on else 0, ttl_ms=ttl))
 
     def send_disarm(self, reason: int = 0) -> bool:
         return self.send_message(DisarmMsg(reason=reason))

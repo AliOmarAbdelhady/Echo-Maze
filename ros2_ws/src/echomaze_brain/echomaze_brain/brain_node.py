@@ -42,7 +42,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from echomaze_interfaces.action import ExecutePrimitive
 from echomaze_interfaces.msg import CellObs
-from echomaze_interfaces.srv import AgentMotion, Realign, SetAutonomy
+from echomaze_interfaces.srv import AgentMotion, ConfigureMaze, Realign, SetAutonomy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from echomaze_brain.core.types import (
     CellObservation,
@@ -55,7 +56,6 @@ from echomaze_brain.core.types import (
     heading_from_arm_reference,
 )
 from echomaze_brain.core.maze_map import MazeMap
-from echomaze_brain.core.repo_paths import ACOUSTIC_MODEL_DEFAULT
 from echomaze_brain.core.pose_tracker import PoseTracker
 from echomaze_brain.core.flood_fill import INF, flood_fill, find_shortest_path
 from echomaze_brain.core.planner import plan_primitives
@@ -67,6 +67,7 @@ from echomaze_brain.core.front_check import (
     classify_front_reading, fold_offset_mm, _stable_median,
 )
 from echomaze_brain.core.pose_uncertainty import ForeAftUncertainty, centred_side_ranges, lateral_offset_mm
+from echomaze_brain.core.range_kalman import fuse_fore_aft_travel
 
 
 def _side_belief(state):
@@ -78,7 +79,11 @@ def _side_belief(state):
     return None
 from echomaze_brain.core.exporters import export_occupancy_grid, export_maze_state_update
 from echomaze_brain.core.look_log import format_look
-from echomaze_brain.core import completion_shadow, maze_parts
+from echomaze_brain.core import maze_parts
+from echomaze_brain.core.heading_check import (HeadingCheckParams, arbitrate_gyro_heading, check_heading_after_turn,
+                                               quarter_turns_cw)
+from echomaze_brain.core.geometry import MazeGeometry
+from echomaze_brain.core.state_store import load_state, save_state
 from echomaze_brain.core.motion_budget import result_wait_s
 from echomaze_brain.core.why_feed import (
     AcousticEvidence, WhyFeed, acoustic_evidence, action_direction, map_evidence, semantic_part_of,
@@ -88,6 +93,38 @@ from echomaze_brain.core.why_feed import (
 LINK_LOST_REASON = 6  # PrimitiveFailReason.LINK_LOST: motors cut by the link watchdog, re-ARM needed
 SHUTDOWN_REASON = "SHUTDOWN"  # the node is shutting down: no primitive is sent or awaited
 SHUTDOWN_JOIN_S = 5.0  # bound on joining the autonomy thread / executor callbacks at shutdown
+
+
+def _independent_range_values(
+    samples: List[Tuple[float, Optional[float]]],
+    after: float,
+    min_spacing_s: float,
+    limit: int,
+) -> List[Optional[float]]:
+    """Select readings far enough apart to represent independent sonar refreshes.
+
+    The bridge currently republishes one firmware range in every telemetry frame,
+    so receive timestamps alone do not identify a new HC-SR04 acquisition.  Time
+    decimation prevents three repeated pre-motion values from becoming a false
+    post-motion median.  ``sensor_msgs/Range`` defines its header stamp as the
+    time the ranger returned the reading, but the current bridge cannot preserve
+    that acquisition time from protocol v2 telemetry:
+    https://github.com/ros2/common_interfaces/blob/rolling/sensor_msgs/msg/Range.msg
+    The HC-SR04 sheet independently recommends measurement cycles over 60 ms:
+    https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf
+    """
+    chosen: List[Optional[float]] = []
+    last_t: Optional[float] = None
+    for stamp, value in samples:
+        if stamp <= after:
+            continue
+        if last_t is not None and stamp - last_t < min_spacing_s:
+            continue
+        chosen.append(value)
+        last_t = stamp
+        if len(chosen) >= limit:
+            break
+    return chosen
 
 PRIMITIVE_TYPE_MAP = {
     Primitive.FWD_CELL: 1,
@@ -124,10 +161,10 @@ AGENT_REPLACED_MESSAGE = "the robot was re-placed (realign) during the motion: t
 # so neither the cell nor the facing is trusted until the owner places the robot again. The gateway turns this state
 # into its own WHY + HOW TO FIX, so the brain states the fact and what it will not do, nothing more.
 AGENT_HEADING_UNCERTAIN = ("the heading is now uncertain and no autonomous run will start until the robot is "
-                           "placed again (Recover)")
+                           "placed again (tap its square in Place the car)")
 AGENT_HEADING_UNCERTAIN_START = (
     "cannot start autonomous navigation: the heading is uncertain after a turn that did not complete; "
-    "place the robot (Recover: DISARM -> PLACE ROBOT -> ARM)")
+    "place the car again (tap its square in Place the car)")
 # What the owner should read for a firmware PrimitiveFailReason (the action carries only the number;
 # proto_types.h). 6 (LINK_LOST) is handled before this table.
 AGENT_FAIL_REASONS = {
@@ -169,8 +206,10 @@ class EchoMazeBrainNode(Node):
         maze_height: Optional[int] = None,
         start_heading: Optional[int] = None,
         maze_metadata: Optional[str] = None,
+        parameter_overrides: Optional[list] = None,
     ):
         overrides = [] if start_heading is None else [Parameter("start_heading", value=int(start_heading))]
+        overrides += list(parameter_overrides or [])
         if maze_metadata is not None:
             overrides.append(Parameter("maze_metadata", value=str(maze_metadata)))
         super().__init__("echomaze_brain_node", parameter_overrides=overrides)
@@ -202,12 +241,27 @@ class EchoMazeBrainNode(Node):
         # end autonomy in a SAFE FAULT.
         self.declare_parameter("exit_echo_near_mm", 400.0)
         self.declare_parameter("unverified_fwd_limit", 3)
+        self.declare_parameter("scan_turn_retry_limit", 3)
         self.declare_parameter("scan_k0_stall_limit", 2)      # trusted/untrusted k=0 FWD stalls on one SCAN edge before it is blocked
         self.declare_parameter("resense_attempts", 2)
-        # CELL_OBS arrives 0.2-0.7 s after PRIMITIVE_DONE (median of up to 12 samples): never wait less than 1.5 s.
-        self.declare_parameter("obs_wait_s", 2.0)
+        # CELL_OBS arrives after the firmware look: OBS_MIN_VALID x OBS_SAMPLE_MS (0.9 s) normally, up to
+        # OBS_MAX_SAMPLES x OBS_SAMPLE_MS (12 x 180 = 2.16 s) when a side never echoes (open to far space).
+        # The wait must exceed that worst case plus link latency: a re-sense STOP sent earlier restarts the look,
+        # so the report could never arrive (real car 2026-12-09: scan INCOMPLETE facing out of the maze).
+        # test_obs_wait_covers_firmware_look.py ties this to robot_config.h. Never wait less than 1.5 s.
+        self.declare_parameter("obs_wait_s", 3.0)
+        # Sonar check of the heading after every turn (core/heading_check.py): corrects the heading frame when the
+        # gyro-reported cardinal is contradicted by the ranges and exactly one other heading fits them.
+        self.declare_parameter("turn_heading_check_enabled", True)
         # Post-FWD front-range plausibility check (defence in depth; core/front_check.py)
         self.declare_parameter("bridge_silent_s", 1.5)   # /robot_state silent this long mid-primitive -> LINK_LOST
+        # Durable state (core/state_store.py): last position, maze geometry, heading frame and the mission in progress.
+        # "" disables it (tests). The car launcher passes $ECHOMAZE_ROOT/logs/state/brain_state.json.
+        self.declare_parameter("state_file", "")
+        # Owner decision 2026-12-09 (AGENTS.md section 0 rule 2 amended): after a link loss or a car reboot the brain
+        # re-arms by itself and continues the interrupted mission from the saved position. E-STOP never resumes.
+        self.declare_parameter("auto_resume", False)
+        self.declare_parameter("auto_resume_arm_retry_s", 3.0)
         self.declare_parameter("front_check_enabled", True)
         self.declare_parameter("front_check_front_stop_mm", 61.0)   # FRONT_STOP 50 + lead 11
         self.declare_parameter("front_check_wall_tol_mm", 40.0)
@@ -215,6 +269,12 @@ class EchoMazeBrainNode(Node):
         self.declare_parameter("front_check_samples", 3)
         self.declare_parameter("front_check_settle_s", 0.3)        # wait after DONE before sampling
         self.declare_parameter("front_check_timeout_s", 2.0)       # max wait for the fresh samples
+        # Telemetry repeats the latest channel value at ~44 Hz. Space samples by the HC-SR04's documented
+        # minimum 60 ms measurement cycle, rather than exactly one 120 ms three-sonar cycle: exact-cycle
+        # decimation can phase-lock to periodic interference and select only the bad readings. The 300 ms
+        # post-DONE settle already spans multiple front acquisitions, so this remains fresh post-motion evidence.
+        # https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf
+        self.declare_parameter("front_check_independent_sample_s", 0.06)
         # True (default, fail closed): missing front telemetry after DONE -> STOP re-sense -> FAULT.
         # False: warn and skip (only for benches without a /range/front publisher).
         self.declare_parameter("front_check_require_samples", True)
@@ -246,6 +306,13 @@ class EchoMazeBrainNode(Node):
         # R34: above pitch/4 (91 mm) of fore-aft p90 error the pose may be about the neighbouring cell, so side ranges
         # (LATERAL evidence) cannot make it certain and no look is recorded certain (RCA-R34.md 7.6 / 7.8).
         self.declare_parameter("fa_certain_max_sigma_mm", 90.0)
+        # Motion/range fusion for the NEW uncertainty added by one FWD. It never
+        # overrides earlier pivot uncertainty, and only runs after the existing
+        # same-wall travel ruler accepts stable pre/post samples. One-line rollback:
+        self.declare_parameter("fa_kalman_enabled", True)
+        self.declare_parameter("fa_kalman_motion_sigma_mm", 45.0)
+        self.declare_parameter("fa_kalman_range_sigma_mm", 5.0)
+        self.declare_parameter("fa_kalman_gate_nis", 9.0)
         # Travel corroboration: front sonar before/after FWD = distance actually driven (see core/front_check.py)
         self.declare_parameter("travel_check_enabled", True)
         self.declare_parameter("travel_check_margin_mm", 60.0)       # beyond half a pitch + this -> mismatch
@@ -335,45 +402,6 @@ class EchoMazeBrainNode(Node):
         if not self.reanchor_lateral_verify and not has_post_turn_override:
             self.post_turn_close_front = False
 
-        # ML Phase 1 acoustic sensor model parameters
-        env_ml_shadow = os.environ.get("ECHOMAZE_ML_SHADOW", "").strip().lower() in ("1", "true", "yes", "on")
-        raw_ml_weight = os.environ.get("ECHOMAZE_ML_WEIGHT", "0.0").strip()
-        try:
-            env_ml_weight = float(raw_ml_weight)
-        except ValueError:
-            env_ml_weight = 0.0
-
-        self.declare_parameter("ml_acoustic_model_path", ACOUSTIC_MODEL_DEFAULT)
-        self.declare_parameter("ml_acoustic_weight", env_ml_weight)
-        self.declare_parameter("ml_acoustic_shadow", env_ml_shadow)
-
-        self.ml_acoustic_model_path = self.get_parameter("ml_acoustic_model_path").get_parameter_value().string_value
-        param_w = self.get_parameter("ml_acoustic_weight")
-        if param_w.type_ == Parameter.Type.INTEGER:
-            self.ml_acoustic_weight = float(param_w.get_parameter_value().integer_value)
-        else:
-            self.ml_acoustic_weight = float(param_w.get_parameter_value().double_value)
-        self.ml_acoustic_shadow = bool(self.get_parameter("ml_acoustic_shadow").get_parameter_value().bool_value)
-
-        # Smart Core V2 L2a: the maze-completion prior, SHADOW only (advisory, weight 0). Off by default, and off
-        # means off: nothing is loaded, computed, logged or published. On, it is scored once per scan decision
-        # outside self._lock and before any motion, logged as "[ML] completion shadow: ..." and published beside
-        # the map. Nothing reads it back: it never writes an edge, never gates motion. A missing or broken model
-        # is logged once here and leaves the shadow off.
-        env_completion_shadow = os.environ.get("ECHOMAZE_ML_COMPLETION_SHADOW", "").strip().lower() in ("1", "true", "yes", "on")
-        self.declare_parameter("ml_completion_shadow", env_completion_shadow)
-        self.declare_parameter("ml_completion_model_path", completion_shadow.DEFAULT_MODEL)
-        self.declare_parameter("ml_completion_eval_path", "")
-        self.ml_completion_shadow = bool(self.get_parameter("ml_completion_shadow").get_parameter_value().bool_value)
-        self._ml_completion = None
-        self._ml_completion_last = None
-        self._ml_shadow_warned = set()
-        if self.ml_completion_shadow:
-            self._ml_completion, ml_status = completion_shadow.CompletionShadow.load(
-                self.get_parameter("ml_completion_model_path").get_parameter_value().string_value,
-                self.get_parameter("ml_completion_eval_path").get_parameter_value().string_value or None)
-            self.get_logger().info(f"{completion_shadow.LOG_TAG} {ml_status}")
-
         self.width = maze_width if maze_width is not None else self.get_parameter("maze_width").get_parameter_value().integer_value
         self.height = maze_height if maze_height is not None else self.get_parameter("maze_height").get_parameter_value().integer_value
         self.cell_size = self.get_parameter("cell_size_m").get_parameter_value().double_value
@@ -425,6 +453,17 @@ class EchoMazeBrainNode(Node):
                     meta_start_heading = ("N", "E", "S", "W").index(raw_heading.strip().upper())
                 else:
                     meta_start_heading = int(raw_heading)
+        self.state_file = str(self.get_parameter("state_file").value or "")
+        self._saved_state = load_state(self.state_file)
+        if self._saved_state and not meta_path:
+            try:
+                saved_geom = MazeGeometry.from_dict(self._saved_state["geometry"])
+                if not saved_geom.validate():
+                    self.height, self.width = saved_geom.rows, saved_geom.cols
+                    self.cell_inner, self.cell_pitch = saved_geom.inner_mm / 1000.0, saved_geom.pitch_mm / 1000.0
+                    self._pitch_source = f"saved state {self.state_file}"
+            except (KeyError, TypeError, ValueError):
+                self._saved_state = None
         if self.cell_pitch <= self.cell_inner or self.cell_pitch > 1.0:
             if not self._pitch_error:
                 self._pitch_error = (
@@ -466,6 +505,20 @@ class EchoMazeBrainNode(Node):
         )
         # Firmware retains this heading frame after a recoverable fault/re-ARM.
         self.arm_heading_reference = self.start_pose.heading
+        self._restored_pose = False
+        if self._saved_state and not meta_path:
+            try:
+                sp = self._saved_state["pose"]
+                saved_pose = Pose(int(sp["r"]), int(sp["c"]), Direction(int(sp["h"])))
+                if 0 <= saved_pose.r < self.height and 0 <= saved_pose.c < self.width:
+                    self.start_pose = saved_pose
+                    self.arm_heading_reference = Direction(int(self._saved_state.get("arm_ref", int(saved_pose.heading))))
+                    self._restored_pose = True
+                    self.get_logger().info(
+                        f"[STATE] restored saved position ({saved_pose.r},{saved_pose.c}) facing {saved_pose.heading.label}"
+                        f" from {self.state_file}")
+            except (KeyError, TypeError, ValueError):
+                pass
         # Stats/export holder only: ALL planning goes through Navigator.
         self.explorer = Explorer(self.maze_map, self.goal_config, start_pose=self.start_pose)
         # Owner modes (ESCAPE / A_TO_B). `navigator` is None while idle/legacy.
@@ -491,17 +544,15 @@ class EchoMazeBrainNode(Node):
         self._belief_pose = self.start_pose   # persists across modes
         self.use_absolute_heading = self.get_parameter("use_absolute_heading").get_parameter_value().bool_value
         self.obs_wait_s = max(1.5, self.get_parameter("obs_wait_s").get_parameter_value().double_value)
+        self.turn_heading_check_enabled = bool(self.get_parameter("turn_heading_check_enabled").value)
+        self.heading_corrections = 0
         self.resense_attempts = max(1, self.get_parameter("resense_attempts").get_parameter_value().integer_value)
         self._last_reason_code: Optional[int] = None
         gp = lambda n: self.get_parameter(n).value  # noqa: E731
         self.bridge_silent_s = float(gp("bridge_silent_s"))
         self._robot_state_topic_t: Optional[float] = None   # monotonic stamp of the last /robot_state TOPIC message
         self.front_check_enabled = bool(gp("front_check_enabled"))
-        self.front_params = FrontCheckParams(
-            front_stop_mm=float(gp("front_check_front_stop_mm")), wall_tol_mm=float(gp("front_check_wall_tol_mm")),
-            open_min_mm=float(gp("front_check_open_min_mm")), samples=max(1, int(gp("front_check_samples"))))
         self.travel_check_enabled = bool(gp("travel_check_enabled"))
-        self.far_echo_reliable_window_mm = float(gp("far_echo_reliable_window_mm"))
         self._recentre_attempts: Dict[Tuple[int, int, int], int] = {}
         self._expected_fore_aft_offset: Dict[Tuple[int, int, int], float] = {}
         self._clamp_counts: Dict[Tuple[int, int, int], int] = {}
@@ -510,30 +561,22 @@ class EchoMazeBrainNode(Node):
         # - NEVER the 0.35 m inner size. The audit (any-maze REPORT H3, 2026-11-18)
         # measured a 15 mm/cell (4.1%) ruler error when 350 mm was used: partial-travel
         # bands were classified against 350 mm while every navigator distance is 365 mm.
-        self.travel_params = TravelCheckParams(
-            pitch_mm=self.cell_pitch * 1000.0, margin_mm=float(gp("travel_check_margin_mm")),
-            max_spread_mm=float(gp("travel_check_max_spread_mm")), max_range_mm=float(gp("travel_check_max_range_mm")))
-        self.band_params = FrontBandParams(
-            nominal_mm=float(gp("front_band_nominal_mm")), pitch_mm=self.cell_pitch * 1000.0,
-            tolerance_mm=float(gp("front_band_tolerance_mm")))
         self.recentre_max_attempts = max(1, int(gp("recentre_max_attempts")))
         self.recentre_max_offset_mm = float(gp("recentre_max_offset_mm"))
-        self.recentre_max_front_mm = float(gp("recentre_max_front_mm"))
         self._scan_recentre_cell: Optional[Tuple[int, int]] = None
         self._scan_recentre_tries: Dict[Tuple[int, int, int], int] = {}
         self._fa = ForeAftUncertainty(
             pivot_sigma_mm=float(gp("fa_pivot_sigma_mm")), reanchor_sigma_mm=float(gp("fa_reanchor_sigma_mm")))
         self.fa_certain_max_sigma_mm = float(gp("fa_certain_max_sigma_mm"))
+        self.fa_kalman_enabled = bool(gp("fa_kalman_enabled"))
+        self.fa_kalman_motion_sigma_mm = float(gp("fa_kalman_motion_sigma_mm"))
+        self.fa_kalman_range_sigma_mm = float(gp("fa_kalman_range_sigma_mm"))
+        self.fa_kalman_gate_nis = float(gp("fa_kalman_gate_nis"))
         self._fa_gate_why_key = None      # directed pose of the last "certain withheld" why record (one per pose)
         self.travel_corrections = 0
         self.travel_unverified = 0     # FWDs the range ruler could not judge (no/unstable echo): counted, not guessed
         self.side_post_check_enabled = bool(gp("side_post_check_enabled"))
-        self.side_post_params = SidePostParams(
-            near_max_mm=float(gp("side_post_near_max_mm")),
-            far_min_mm=float(gp("side_post_far_min_mm")),
-            min_confidence=float(gp("side_post_min_confidence")),
-        )
-        self.side_graze_max_mm = float(gp("side_graze_max_mm"))
+        self._apply_geometry_params()
         self.graze_downgrades = 0      # side WALL bits downgraded to UNKNOWN by the graze gate
         self.realign_count = 0
         # Manual-driving dead-reckon (2026-11-18): accumulates |v|dt and signed w*dt from
@@ -554,6 +597,7 @@ class EchoMazeBrainNode(Node):
         self._last_done_t = 0.0
         self.front_settle_s = float(gp("front_check_settle_s"))
         self.front_timeout_s = float(gp("front_check_timeout_s"))
+        self.front_independent_sample_s = max(0.0, float(gp("front_check_independent_sample_s")))
         self.front_require_samples = bool(gp("front_check_require_samples"))
         self._range_lock = threading.Lock()
         self._front_samples: List[Tuple[float, Optional[float]]] = []   # (monotonic receive time, mm | None=invalid)
@@ -597,6 +641,16 @@ class EchoMazeBrainNode(Node):
         # (r, c, side) whose WALL bit the side-graze gate already explained in the decision ring, this scan.
         self._graze_noted: set = set()
         self._ever_armed = False
+        # Durable state + automatic resume (state_file / auto_resume parameters).
+        self.auto_resume = bool(self.get_parameter("auto_resume").value)
+        self.auto_resume_arm_retry_s = float(self.get_parameter("auto_resume_arm_retry_s").value)
+        self._last_start: Optional[Tuple[str, list]] = None      # (mode, goals) of the run in progress
+        self._resume_request: Optional[Tuple[str, list]] = None  # run interrupted by a link loss, to continue
+        self._resume_arm_t = 0.0
+        self._link_cut_motion = False     # the link dropped while a move was executing: re-check the pose by sonar
+        self._last_saved_snapshot: Optional[dict] = None
+        self.resumes = 0
+        self.arm_client = self.create_client(Trigger, "/arm", callback_group=self.cb_group)
         self._disarmed_before_first_arm = False
         self._disarmed_after_arm = False
         self._heading_frame_valid = False
@@ -644,6 +698,14 @@ class EchoMazeBrainNode(Node):
         self.srv_realign = self.create_service(
             Realign, "/brain/realign", self._handle_realign, callback_group=self.cb_group
         )
+        self.srv_configure = self.create_service(
+            ConfigureMaze, "/brain/configure", self._handle_configure, callback_group=self.cb_group
+        )
+        # The maze geometry for the bridge (-> firmware SET_GEOMETRY) and late joiners: latched (transient local).
+        self.pub_geometry = self.create_publisher(
+            String, "/maze/geometry",
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
+        self._publish_geometry()
         self.srv_autonomy = self.create_service(
             SetAutonomy, "/autonomy/set", self._handle_set_autonomy, callback_group=self.cb_group
         )
@@ -653,6 +715,13 @@ class EchoMazeBrainNode(Node):
 
         # Periodic Map & State Publishing Timer (2 Hz)
         self.timer_pub = self.create_timer(0.5, self._publish_telemetry_state, callback_group=self.cb_group)
+        # Durable state + automatic resume (2 Hz)
+        if self.auto_resume and self._saved_state and self._restored_pose and self._saved_state.get("mission"):
+            m = self._saved_state["mission"]
+            self._resume_request = (str(m["mode"]), list(m.get("goals") or []))
+            self.stage = "RECONNECTING"
+            self.fault_reason = "restarted during a run: it continues by itself when the car is ready"
+        self.timer_state = self.create_timer(0.5, self._state_tick, callback_group=self.cb_group)
 
         # Worker Thread for Exploration Loop
         self.worker_thread = threading.Thread(target=self._autonomy_loop, daemon=True, name="brain_autonomy")
@@ -802,6 +871,7 @@ class EchoMazeBrainNode(Node):
                 if since_samples else None
             )
 
+            self._arbitrate_look_heading(obs)
             self.get_logger().info(format_look(
                 msg.walls, obs, since_age_s=obs.since_age_s, front_samples=obs.front_samples,
                 front_valid=obs.front_valid))
@@ -980,12 +1050,14 @@ class EchoMazeBrainNode(Node):
             return []              # telemetry stream is dead: do not stall navigation waiting for it
         while time.monotonic() < end:
             with self._range_lock:
-                fresh = [v for t, v in self._front_samples if t > after]
+                fresh = _independent_range_values(
+                    self._front_samples, after, self.front_independent_sample_s, need)
             if len(fresh) >= need:
-                return fresh[:need]
+                return fresh
             time.sleep(0.02)
         with self._range_lock:
-            return [v for t, v in self._front_samples if t > after][:need]
+            return _independent_range_values(
+                self._front_samples, after, self.front_independent_sample_s, need)
 
     def _pre_fwd_samples(self) -> List[Optional[float]]:
         """Front readings of the robot AT REST before a FWD: wait settle_s after the previous
@@ -1116,12 +1188,13 @@ class EchoMazeBrainNode(Node):
                   decided_by="rule:travel_ruler", acoustic=AcousticEvidence(front_mm=pre_mm, front_state="echo"))
         return True
 
-    def _side_check_now(self, nav):
-        """Map-aware centring check on the CURRENT side ranges at the committed pose (True/False/None)."""
+    def _side_check_now(self, nav, since: float = 0.0):
+        """Map-aware centring check on the CURRENT side ranges at the committed pose (True/False/None).
+        ``since``: ignore side samples older than this monotonic time (e.g. taken in another orientation)."""
         pose = nav.pose
         gap = (self.cell_inner - float(getattr(self, "chassis_width", 0.15))) * 500.0
         return centred_side_ranges(
-            self._recent_side_mm("L"), self._recent_side_mm("R"), gap,
+            self._recent_side_mm("L", since=since), self._recent_side_mm("R", since=since), gap,
             _side_belief(nav.map.get_wall_state(pose.r, pose.c, pose.heading.turn_left())),
             _side_belief(nav.map.get_wall_state(pose.r, pose.c, pose.heading.turn_right())))
 
@@ -1180,7 +1253,8 @@ class EchoMazeBrainNode(Node):
         if ok:
             time.sleep(self.front_settle_s)
             self._wait_fresh_front_sample(0.6)
-            front_mm = self._recent_front_mm()
+            # Only echoes since the turn ended: older ones were taken facing the previous way (another wall).
+            front_mm = self._recent_front_mm(since=self._last_done_t)
             if (front_mm is not None and front_mm <= 600.0
                     and classify_front_reading(front_mm, self.band_params) != FrontClass.DEAD
                     and abs(fold_offset_mm(front_mm, self.band_params)) <= self.recentre_max_offset_mm):
@@ -1197,10 +1271,12 @@ class EchoMazeBrainNode(Node):
             return self._fault_position(nav, "position uncertain: lateral re-centre turn failed", result) or True
         time.sleep(self.front_settle_s)
         self._wait_fresh_front_sample(0.6)
+        self._wait_fresh_side_sample(0.6)
         # R34 (APPROVED-FIX site 6): the manoeuvre re-centres LATERALLY (its RECENTRE runs against the side wall), so
         # the side ranges after it say nothing about fore-aft: certain only under the fore-aft sigma gate, like every
         # other promotion from side ranges.
-        centred = self._side_check_now(nav) is True
+        # Side ranges since the turn back only: those taken while turned sideways measured front/back walls.
+        centred = self._side_check_now(nav, since=self._last_done_t) is True
         nav.pose_certain = centred and self._fa_allows_certain()
         if centred and not nav.pose_certain:
             self._withhold_certain(nav, "side ranges centred")
@@ -1477,6 +1553,23 @@ class EchoMazeBrainNode(Node):
             verdict, k, detail = check_travel(pre, post, cells, self.travel_params)
             self.get_logger().info(f"TRAVEL VERDICT: {verdict} k={k} detail={detail}")
             if verdict == TravelVerdict.CONSISTENT:
+                pre_mm = _stable_median(pre, self.travel_params)
+                post_mm = _stable_median(post, self.travel_params)
+                if (self.fa_kalman_enabled and not deflected and pre_mm is not None and post_mm is not None
+                        and pre_mm <= self.far_echo_reliable_window_mm
+                        and post_mm <= self.far_echo_reliable_window_mm):
+                    fused = fuse_fore_aft_travel(
+                        pre_mm, post_mm, cells * self.travel_params.pitch_mm,
+                        motion_sigma_mm=self.fa_kalman_motion_sigma_mm,
+                        range_sigma_mm=self.fa_kalman_range_sigma_mm,
+                        gate_nis=self.fa_kalman_gate_nis,
+                    )
+                    if fused.accepted:
+                        sigma = self._fa.correct_last_fwd(fused.error_mm, fused.sigma_mm)
+                        nav.sigma_fa = sigma
+                        self.get_logger().info(
+                            f"[POSE] fore-aft KF travel={fused.travel_mm:.0f}+-{fused.sigma_mm:.0f} mm "
+                            f"(command {fused.commanded_mm:.0f}, sigma_fa={sigma:.0f} mm)")
                 if (nav.mode == NavMode.SCAN and getattr(nav, "scan", None) is not None and cells == 1
                         and not deflected):
                     start = nav.pose.forward(-cells)
@@ -1558,7 +1651,11 @@ class EchoMazeBrainNode(Node):
                     # R18 Fix 3: k=0 physical wall stop revert requires post reading <= 120 mm OR a confirmed end wall in the map.
                     # Corridor grazes at 400+ mm never revert travel (open edge stalls must have post < 400 mm).
                     start = nav.pose.forward(-cells)
-                    st, conf = nav.map.get_wall(start.r, start.c, start.heading)
+                    # After an ESCAPE exit crossing the start cell can lie outside the grid: no map edge there.
+                    if nav.map.is_inside(start.r, start.c):
+                        st, conf = nav.map.get_wall(start.r, start.c, start.heading)
+                    else:
+                        st, conf = WallState.UNKNOWN, 0.0
                     confirmed_wall = (st == WallState.WALL and conf >= 0.8)
                     if st == WallState.OPEN:
                         is_physical_wall_stop = (
@@ -1758,19 +1855,36 @@ class EchoMazeBrainNode(Node):
                 return
             if state != "ARMED":
                 return
-            if not self._ever_armed and not self._disarmed_before_first_arm:
+            if not self._ever_armed and self._disarmed_before_first_arm and self._restored_pose:
+                # Brain restarted, car seen DISARMED, now armed (by the bridge): the fresh ARM made the car's present
+                # facing k=0, and that facing is the saved one - not the saved arm_ref of the old frame.
+                self.arm_heading_reference = self._belief_pose.heading
+                self._heading_frame_valid = True
+                self._heading_frame_error = ""
+            elif not self._ever_armed and not self._disarmed_before_first_arm and self._restored_pose:
+                # Brain restarted while the car stayed ARMED: the saved frame (arm_ref) is the firmware's frame.
+                self._heading_frame_valid = True
+                self._heading_frame_error = ""
+            elif self.auto_resume and self._ever_armed and self._disarmed_after_arm:
+                # Fresh DISARMED->ARM (car rebooted, or the owner's Start re-armed it): the firmware takes the car's
+                # CURRENT facing as k=0, and the car has not moved since the last saved position, so that facing is
+                # the belief heading. The frame stays valid; nothing has to be re-entered.
+                self.arm_heading_reference = self._belief_pose.heading
+                self._heading_frame_valid = True
+                self._heading_frame_error = ""
+                self.get_logger().info(
+                    f"[STATE] re-armed: heading frame re-anchored to the saved facing {self._belief_pose.heading.label}")
+            elif not self._ever_armed and not self._disarmed_before_first_arm:
                 self._heading_frame_valid = False
                 self._heading_frame_error = (
-                    "brain first observed the robot already ARMED; DISARM and place the robot (/brain/realign) or restart echomaze_brain "
-                    "while DISARMED with start_heading matching the direction faced at ARM"
+                    "the car's facing is unknown: place the car again (tap its square in Place the car)"
                 )
                 self.stage = "FAULT"
                 self.fault_reason = self._heading_frame_error
             elif self._ever_armed and self._disarmed_after_arm:
                 self._heading_frame_valid = False
                 self._heading_frame_error = (
-                    "heading frame reset by fresh DISARMED->ARM; DISARM and place the robot (/brain/realign) or restart echomaze_brain "
-                    "with start_heading matching the direction faced at ARM"
+                    "the car restarted: place the car again (tap its square in Place the car)"
                 )
                 if self.navigator is not None and self._running:
                     self.navigator.status = NavStatus.FAULT
@@ -1781,6 +1895,41 @@ class EchoMazeBrainNode(Node):
                     self.fault_reason = self._heading_frame_error
             self._ever_armed = True
             self._disarmed_after_arm = False
+
+    @property
+    def geometry(self) -> MazeGeometry:
+        return MazeGeometry(rows=int(self.height), cols=int(self.width), inner_mm=round(self.cell_inner * 1000.0, 1),
+                            wall_mm=round((self.cell_pitch - self.cell_inner) * 1000.0, 1))
+
+    def _apply_geometry_params(self) -> None:
+        """Every distance rule from the owner's maze geometry (core/geometry.py). The ROS parameters hold the values
+        tuned on the reference maze (350 mm inside, 365 mm pitch); near() shifts a reading of this cell's own wall by
+        the change of the chassis-to-wall gap, span() scales a multi-cell distance by the pitch."""
+        gp = lambda n: self.get_parameter(n).value  # noqa: E731
+        g = self.geometry
+        self.front_params = FrontCheckParams(
+            front_stop_mm=g.near(float(gp("front_check_front_stop_mm"))), wall_tol_mm=float(gp("front_check_wall_tol_mm")),
+            open_min_mm=g.span(float(gp("front_check_open_min_mm"))), samples=max(1, int(gp("front_check_samples"))))
+        self.far_echo_reliable_window_mm = g.span(float(gp("far_echo_reliable_window_mm")))
+        self.travel_params = TravelCheckParams(
+            pitch_mm=self.cell_pitch * 1000.0, margin_mm=float(gp("travel_check_margin_mm")),
+            max_spread_mm=float(gp("travel_check_max_spread_mm")), max_range_mm=float(gp("travel_check_max_range_mm")))
+        self.band_params = FrontBandParams(
+            nominal_mm=g.near(float(gp("front_band_nominal_mm"))), pitch_mm=self.cell_pitch * 1000.0,
+            tolerance_mm=float(gp("front_band_tolerance_mm")))
+        self.recentre_max_front_mm = g.span(float(gp("recentre_max_front_mm")))
+        self.side_post_params = SidePostParams(
+            near_max_mm=g.near(float(gp("side_post_near_max_mm"))),
+            far_min_mm=g.span(float(gp("side_post_far_min_mm"))),
+            min_confidence=float(gp("side_post_min_confidence")),
+        )
+        self.side_graze_max_mm = g.near(float(gp("side_graze_max_mm")))
+        self.exit_echo_near_mm = g.span(float(gp("exit_echo_near_mm")))
+        ref = HeadingCheckParams()
+        self.heading_params = HeadingCheckParams(
+            near_mm=g.span(ref.near_mm), wall_mm=g.near(ref.wall_mm), open_mm=g.near(ref.open_mm),
+            match_tol_mm=ref.match_tol_mm, match_tol_frac=ref.match_tol_frac, map_min_conf=ref.map_min_conf,
+            min_support=ref.min_support, min_contradictions=ref.min_contradictions)
 
     def _start_navigation(self, mode: str, goals) -> str:
         """Caller holds the lock. Single planner path: every mode runs a Navigator."""
@@ -1813,7 +1962,7 @@ class EchoMazeBrainNode(Node):
             pose_trust = "the pose was re-localised by the 3-sensor profile after the pause"
         elif not self._manual_pose_valid:
             if self._scan_pose_needs_realign:
-                raise ValueError("Scan position uncertain. Use Recover to place the robot before continuing")
+                raise ValueError("Scan position uncertain. Place the car again before continuing")
             pose = self._reanchor_pose()   # dead-reckon + sonar signature, or raise
             self._belief_pose = pose       # the re-anchored cell is the belief from now on
             pose_trust = "the pose was re-anchored by dead-reckon and the sonar signature"
@@ -1823,21 +1972,21 @@ class EchoMazeBrainNode(Node):
                 self._manual_pose_rebase(pose, keep_invalid=True)  # unverified re-placement
                 pose_trust = "the start cell after an escape: the robot was re-placed, unverified"
             else:
-                raise ValueError("robot pose is outside the maze; DISARM and place the robot (/brain/realign)")
+                raise ValueError("robot pose is outside the maze; place the car again (tap its square in Place the car)")
         nav_kwargs = dict(
             use_absolute_heading=self.use_absolute_heading,
-            exit_echo_near_mm=float(self.get_parameter("exit_echo_near_mm").value),
+            exit_echo_near_mm=self.exit_echo_near_mm,
             unverified_fwd_limit=int(self.get_parameter("unverified_fwd_limit").value),
+            scan_turn_retry_limit=int(self.get_parameter("scan_turn_retry_limit").value),
             far_echo_k0_two_hypothesis=self.far_echo_k0_two_hypothesis,
             total_look_bound=self.total_look_bound,
             completion_seal_gate=self.completion_seal_gate,
             no_direct_open_to_wall=self.no_direct_open_to_wall,
             reanchor_lateral_verify=self.reanchor_lateral_verify,
             post_turn_close_front=self.post_turn_close_front,
-            ml_acoustic_model_path=self.ml_acoustic_model_path,
-            ml_acoustic_weight=self.ml_acoustic_weight,
-            ml_acoustic_shadow=self.ml_acoustic_shadow,
             fa_certain_max_sigma_mm=self.fa_certain_max_sigma_mm,
+            cell_pitch_mm=self.travel_params.pitch_mm,
+            gap_shift_mm=self.geometry.gap_shift_mm,
         )
         if mode == "ESCAPE":
             self.scan = None
@@ -1849,7 +1998,11 @@ class EchoMazeBrainNode(Node):
         elif mode == "SCAN":
             if self._running:
                 raise ValueError("Stop the current autonomous mode before starting Scan")
-            if self.scan is None:
+            # SCAN_PAUSED is an explicit resume and retains its accumulated map. A run that ended
+            # SCAN_INCOMPLETE may contain disputed/provisional evidence, so pressing Scan again starts
+            # a clean survey without requiring a process restart.
+            if (self.scan is None or self.stage == "SCAN_INCOMPLETE"
+                    or (self.stage == "SCAN_COMPLETE" and getattr(self.scan, "partial_complete", False))):
                 self.maze_map = MazeMap(self.height, self.width, known_border=False)
                 self.scan = ScanExplorer(
                     self.maze_map,
@@ -1881,12 +2034,23 @@ class EchoMazeBrainNode(Node):
                 self.scan = None
                 self._scan_path = None
                 self._scan_reason = ""
-            known_only = mode == "A_TO_B" and self.scan is not None
-            if known_only:
+            known_only = False
+            if mode == "A_TO_B" and self.scan is not None:
+                # Go-to-cell after a scan: stay on confirmed openings when they reach the goal. When they do not
+                # and the scan is INCOMPLETE, the goal may lie behind unscanned edges: explore towards it with
+                # unknown edges treated as open (classic micromouse flood-fill, re-planned at every new wall)
+                # instead of refusing. Only a COMPLETE scan with no path is a real "unreachable"
+                # (owner report 2026-12-08: every go-to-cell after a partial scan was refused).
                 self._scan_path = find_shortest_path(
                     self.maze_map, (pose.r, pose.c), set(goals), treat_unknown_as_open=False)
-                if self._scan_path is None:
+                if self._scan_path is not None:
+                    known_only = True
+                elif self.scan.complete and not getattr(self.scan, "partial_complete", False):
                     raise ValueError("Target unreachable through the confirmed scan openings")
+                else:
+                    self.get_logger().info(
+                        f"A_TO_B goal {sorted(goals)}: no confirmed path yet (scan incomplete); "
+                        "exploring towards it through unscanned edges")
             nav = Navigator(self.maze_map, NavMode.A_TO_B, pose, goal_cells=goals,
                             known_only=known_only, **nav_kwargs)
             goal = next(iter(goals)) if mode == "A_TO_B" else None
@@ -1908,6 +2072,7 @@ class EchoMazeBrainNode(Node):
                               pose_certain=True, maze_map=self.maze_map)
             return "Scan already complete"
         self._running = True
+        self._last_start = (mode, [list(g) if isinstance(g, (tuple, list)) else g for g in (goals or [])])
         self._note_locked("STARTED", "AUTONOMY", f"{mode} started {where}; {pose_trust}", pose, mode=mode,
                           decided_by="rule:autonomy_start", pose_certain=True, maze_map=self.maze_map)
         return f"{mode} started at cell ({pose.r},{pose.c}) heading {pose.heading.label}"
@@ -2074,8 +2239,7 @@ class EchoMazeBrainNode(Node):
                   f"({ref.r},{ref.c}) leaves {len(survivors)} candidate cells")
         raise ValueError(
             "position unknown after manual driving: the sonar signature does not pin one "
-            "cell (" + detail + "). Place the robot (DISARM -> PLACE ROBOT -> ARM), or in the "
-            "simulation use 'Use simulator position' in the Recover panel")
+            "cell (" + detail + "). Place the car again: tap its square in Place the car")
 
     # -- /agent/motion (AI agent step b, 2026-11-23) ----------------------------------------------------
     # The owner's assistant drives cell-accurate primitives through this one service. It adds no motor path:
@@ -2101,6 +2265,14 @@ class EchoMazeBrainNode(Node):
             return self._agent_halt()
         if code != AGENT_BACK_CELL and code not in AGENT_PRIMITIVES:
             return False, f"unknown primitive type {code}", 0
+        # Refusal semantics (invalid shape, not ARMED, autonomy owner) must not
+        # depend on the few microseconds in which the previous service callback
+        # is releasing its execution mutex. Preflight first, then revalidate
+        # after acquiring the mutex to close the state-change race safely.
+        with self._lock:
+            refusal = self._agent_refusal(code, param)
+            if refusal:
+                return False, refusal, 0
         if not self._agent_motion_lock.acquire(blocking=False):
             self._why_belief("AGENT_BUSY", "REFUSED", f"agent motion refused: {AGENT_BUSY_MESSAGE}")
             return False, AGENT_BUSY_MESSAGE, 0
@@ -2160,7 +2332,7 @@ class EchoMazeBrainNode(Node):
         if self._pitch_error:
             return f"cannot move: the cell pitch is not established ({self._pitch_error})"
         if not self._heading_frame_valid:
-            return "heading frame invalid: place the robot again (DISARM -> PLACE ROBOT -> ARM)"
+            return "heading frame invalid: place the car again (tap its square in Place the car)"
         pose = self._belief_pose
         if code == AGENT_FWD_CELL:
             end = pose.forward(param)
@@ -2276,8 +2448,8 @@ class EchoMazeBrainNode(Node):
         if req.certain:
             return True, f"now at {at}{note}", ticks
         # Already untrusted (manual driving, an earlier move, a failed turn): one turn cannot buy the trust back.
-        return True, f"now believed at {at}{note}; the position estimate is still unverified (place the robot with " \
-                     f"Recover before an autonomous run)", ticks
+        return True, f"now believed at {at}{note}; the position estimate is still unverified (place the car again " \
+                     f"before an autonomous run)", ticks
 
     def _agent_record(self, action, outcome, reason, req: _AgentRequest, pose: Pose, certain: bool,
                       provisional: bool) -> None:
@@ -2345,7 +2517,8 @@ class EchoMazeBrainNode(Node):
         -> (advanced as commanded, the pose is now provisional, note, ticks, a STOP arrived). Caller never holds
         self._lock. The note never names the move: the reply leads with it."""
         pre_front = self._agent_pre_fwd_samples()
-        pre_side = (self._recent_side_mm("L"), self._recent_side_mm("R"))
+        pre_side = (self._recent_side_mm("L", since=self._last_done_t),     # this cell only, as in the tick
+                    self._recent_side_mm("R", since=self._last_done_t))
         before_yaw = self._latest_yaw
         if self._agent_preempted(req):
             return False, False, "stopped before the move started", 0, True
@@ -2530,10 +2703,10 @@ class EchoMazeBrainNode(Node):
                 return True, f"{moved}; the position estimate is still unverified (believed at {at})" + self._agent_heading_note(req), ticks
             return True, f"{moved}; now at {at}" + (f" ({note})" if note else ""), ticks
         if ok:
-            return False, (f"{moved}; {note}. The position estimate is now unverified: place the robot with "
-                           f"Recover before trusting the position (believed at {at})"), ticks
+            return False, (f"{moved}; {note}. The position estimate is now unverified: place the car again "
+                           f"before trusting the position (believed at {at})"), ticks
         if provisional:
-            return False, (f"{what}: {note}; the position is now uncertain: place the robot with Recover before an "
+            return False, (f"{what}: {note}; the position is now uncertain: place the car again before an "
                            f"autonomous run (believed at {at})"), ticks
         return False, f"{what}: {note}; believed at {at}" + self._agent_heading_note(req), ticks
 
@@ -2541,7 +2714,7 @@ class EchoMazeBrainNode(Node):
     def _agent_heading_note(req: _AgentRequest) -> str:
         """"...; the heading is still uncertain since an earlier failed turn" when that is the case."""
         return (" (the heading is still uncertain since an earlier failed turn: no autonomous run will start until "
-                "the robot is placed again, Recover)") if req.heading_uncertain else ""
+                "the robot is placed again)") if req.heading_uncertain else ""
 
     def _agent_fold(self, req: _AgentRequest, pose: Optional[Pose], provisional: bool,
                     heading_uncertain: bool = False) -> bool:
@@ -2615,22 +2788,94 @@ class EchoMazeBrainNode(Node):
 
     def _handle_stop(self, request, response):
         with self._lock:
+            self._resume_request = None
             response.success, response.message = self._owner_stop_locked()
         return response
 
-    def _handle_realign(self, request, response):
-        """/brain/realign: tell the brain where the robot PHYSICALLY stands (cell + facing at the next ARM).
+    def _publish_geometry(self) -> None:
+        msg = String()
+        msg.data = json.dumps(self.geometry.to_dict(), sort_keys=True)
+        self.pub_geometry.publish(msg)
 
-        Accepted ONLY while the robot is DISARMED (a fresh DISARMED->ARM resets the firmware's heading
-        reference, so the brain frame must be re-declared first). Resets belief pose, heading frame and
-        fault; keeps the learned map (walls are world-fixed). Never changes anything on refusal."""
+    def _handle_configure(self, request, response):
+        """/brain/configure: the owner's maze (rows, columns, cell size). Rebuilds the map and every distance rule,
+        publishes /maze/geometry (bridge -> firmware) and saves it. Refused while a run is active."""
+        rows, cols = int(request.rows), int(request.cols)
+        inner, wall = float(request.inner_mm), float(request.wall_mm)
+        if rows <= 0 or cols <= 0 or inner <= 0:
+            response.success, response.message = True, json.dumps(self.geometry.to_dict(), sort_keys=True)
+            return response
+        geom = MazeGeometry(rows=rows, cols=cols, inner_mm=round(inner, 1), wall_mm=round(wall if wall > 0 else 15.0, 1))
+        problem = geom.validate()
+        if problem:
+            response.success, response.message = False, problem
+            return response
+        with self._lock:
+            if self._running or self.stage in ("SCAN_STOPPING",):
+                response.success, response.message = False, "stop the current run before changing the maze"
+                return response
+            changed_size = (geom.rows, geom.cols) != (self.height, self.width)
+            self.height, self.width = geom.rows, geom.cols
+            self.cell_inner, self.cell_pitch = geom.inner_mm / 1000.0, geom.pitch_mm / 1000.0
+            self._pitch_error = ""
+            self._pitch_source = "owner configuration"
+            self._apply_geometry_params()
+            self.maze_map = MazeMap(self.height, self.width, known_border=False)
+            self.goal_config = GoalConfig.center_2x2(self.height, self.width)
+            self.navigator, self.scan, self._scan_path = None, None, None
+            self._resume_request = None
+            self.nav_mode, self.nav_goal = "MANUAL", None
+            self.stage, self.fault_reason = "IDLE", ""
+            pose = self._belief_pose
+            if not (0 <= pose.r < self.height and 0 <= pose.c < self.width):
+                pose = Pose(min(pose.r, self.height - 1), min(pose.c, self.width - 1), pose.heading)
+                self._belief_pose = pose
+                self._manual_pose_rebase(pose, keep_invalid=True)   # outside the new grid: place the car again
+            self.start_pose = pose
+            self.explorer = Explorer(self.maze_map, self.goal_config, start_pose=pose)
+            self._note_locked("MAZE_CONFIGURED", "SETUP",
+                              f"maze set to {geom.rows}x{geom.cols}, cell {geom.inner_mm:.0f} mm inside + "
+                              f"{geom.wall_mm:.0f} mm wall (pitch {geom.pitch_mm:.0f} mm)"
+                              + ("; map cleared" if changed_size else "; map cleared for the new cell size"),
+                              pose, mode="MANUAL", decided_by="rule:owner_configure", pose_certain=True,
+                              maze_map=self.maze_map)
+        self._publish_geometry()
+        self._save_state_now()
+        self.get_logger().info(f"[SETUP] maze configured: {geom.to_dict()}")
+        response.success, response.message = True, json.dumps(self.geometry.to_dict(), sort_keys=True)
+        return response
+
+    REALIGN_YAW_MAX_AGE_S = 1.0   # an /imu yaw older than this is not the car's present facing
+
+    def _handle_realign(self, request, response):
+        """/brain/realign: tell the brain where the robot PHYSICALLY stands (cell + facing).
+
+        DISARMED: the next DISARMED->ARM makes this facing the firmware's k=0. ARMED (owner decision 2026-12-09:
+        the car is always armed): the firmware frame stays, and the gyro's present cardinal k maps it,
+        maze = (ref - k) mod 4, so ref = (facing + k) mod 4. Refused while a run is still moving the car.
+        Resets belief pose, heading frame and fault; keeps the learned map (walls are world-fixed). Never changes
+        anything on refusal."""
         row, col, heading = int(request.start_row), int(request.start_col), int(request.start_heading)
         with self._lock:
+            armed_k = None
             if self._fw_state != "DISARMED":
-                response.success = False
-                response.message = (f"realign refused: robot state is {self._fw_state or 'unknown'}; "
-                                    "DISARM first, then place the robot")
-                return response
+                if self._fw_state != "ARMED":
+                    response.success = False
+                    response.message = (f"realign refused: the car is {self._fw_state or 'unknown (not connected)'}; "
+                                        "check that it is switched on and connected, then try again")
+                    return response
+                if self._running or self.stage == "SCAN_STOPPING":
+                    response.success = False
+                    response.message = "realign refused: a run is still stopping; try again in a moment"
+                    return response
+                yaw = self._latest_yaw
+                if yaw is None or time.monotonic() - yaw[0] > self.REALIGN_YAW_MAX_AGE_S:
+                    response.success = False
+                    # The last state stays "ARMED" after the link drops, so a stale yaw usually means no data at all.
+                    response.message = ("realign refused: no fresh heading from the car (it is not sending data); "
+                                        "check that it is switched on and on the hotspot, then try again")
+                    return response
+                armed_k = int(round(yaw[1] / (math.pi / 2))) % 4
             if heading not in range(4):
                 response.success, response.message = False, "start_heading must be 0=N, 1=E, 2=S or 3=W"
                 return response
@@ -2641,16 +2886,21 @@ class EchoMazeBrainNode(Node):
                 return response
             self._running = False
             self._stop_pending = False       # disarmed: nothing to stop
+            self._resume_request = None      # the owner placed the car: an interrupted run is not continued
             self.navigator = None
             self.nav_mode, self.nav_goal = "MANUAL", None
             self.stage, self.fault_reason = "IDLE", ""
             self.start_pose = Pose(r=row, c=col, heading=Direction(heading))
             self._belief_pose = self.start_pose
             self._manual_pose_rebase(self.start_pose)   # placed by the owner: trusted again
-            self.arm_heading_reference = self.start_pose.heading
             self._latest_obs = None
-            self._ever_armed = False
-            self._disarmed_before_first_arm = True
+            if armed_k is None:
+                self.arm_heading_reference = self.start_pose.heading
+                self._ever_armed = False
+                self._disarmed_before_first_arm = True
+            else:
+                self.arm_heading_reference = Direction((heading + armed_k) % 4)
+                self._ever_armed = True
             self._disarmed_after_arm = False
             self._heading_frame_valid = True
             self._heading_frame_error = ""
@@ -2660,12 +2910,15 @@ class EchoMazeBrainNode(Node):
             self._note_locked(
                 "ROBOT_PLACED", "RECOVER",
                 f"robot placed by the owner at ({row},{col}) facing {Direction(heading).label}: pose trusted again; "
-                f"the next DISARMED->ARM defines this heading as the firmware reference", self.start_pose,
+                + ("the next DISARMED->ARM defines this heading as the firmware reference" if armed_k is None else
+                   f"armed: firmware k={armed_k} is this heading"), self.start_pose,
                 mode="MANUAL", decided_by="rule:owner_realign", pose_certain=True, maze_map=self.maze_map)
         self.get_logger().info(f"realigned: robot placed at ({row},{col}) facing {Direction(heading).label}; "
-                               "the next DISARMED->ARM defines this heading as firmware k=0")
+                               + ("the next DISARMED->ARM defines this heading as firmware k=0" if armed_k is None
+                                  else f"armed, firmware k={armed_k} -> arm_ref {self.arm_heading_reference.label}"))
+        self._save_state_now()
         response.success = True
-        response.message = f"placed at ({row},{col}) facing {Direction(heading).label}; ARM now"
+        response.message = f"placed at ({row},{col}) facing {Direction(heading).label}; pick a mission"
         return response
 
     def _request_scan_stop(self) -> tuple[bool, str]:
@@ -2722,9 +2975,9 @@ class EchoMazeBrainNode(Node):
         if self._manual_pose_valid:
             return ""
         if self._heading_uncertain:
-            return "; the heading is uncertain after a failed turn: place the robot (Recover) before an autonomous run"
+            return "; the heading is uncertain after a failed turn: place the car again before an autonomous run"
         return ("; the pose is NOT trusted (manual driving, or a move the ruler could not verify): autonomy will "
-                "re-anchor it by sonar or refuse, Recover will not prefill a stale cell")
+                "re-anchor it by sonar or refuse; place the car again if it is wrong")
 
     def _current_pose(self) -> Pose:
         return self.navigator.pose if self.navigator is not None else self._belief_pose
@@ -2803,7 +3056,7 @@ class EchoMazeBrainNode(Node):
         cancel_sent = False
         # How long the firmware may take: 15 s for a 1-cell FWD or a turn (unchanged), cells x per-cell budget +
         # the align phase for the agent's multi-cell FWD (core/motion_budget.py; the firmware's own deadline).
-        t_res_end = time.time() + result_wait_s(prim, max(1, int(param)))
+        t_res_end = time.time() + result_wait_s(prim, max(1, int(param)), pitch_mm=self.travel_params.pitch_mm)
         while not get_result_future.done() and time.time() < t_res_end:
             if self._closed:
                 return False, SHUTDOWN_REASON, 0   # node shutting down: stop waiting (no new command is sent)
@@ -2829,7 +3082,7 @@ class EchoMazeBrainNode(Node):
                 return False, "LINK_LOST", 0
             if self._fw_state and self._fw_state != "ARMED":
                 if self._fw_state == "FAULT_ESTOP":
-                    self.fault_reason = "E-STOP latched: press DISARM, then PLACE ROBOT, then ARM"
+                    self.fault_reason = "E-STOP: the car is stopped. Press a mission to continue from here, or place it again."
                     self.stage = "FAULT"
                     self.get_logger().error(f"robot state transitioned to FAULT_ESTOP: {self.fault_reason}")
                     return False, "LINK_LOST", 0
@@ -2924,7 +3177,10 @@ class EchoMazeBrainNode(Node):
             if not isinstance(getattr(self, "_scan_recentre_tries", None), dict):
                 self._scan_recentre_tries = {}
             self._scan_recentre_tries[rkey] = self._scan_recentre_tries.get(rkey, 0) + 1
-            front_mm = self._recent_front_mm()
+            # Only readings taken since the last primitive ended: a 1.2 s window alone still held echoes from before
+            # the preceding turn, and their median with the settled ones (426 & 61 mm -> 243 mm) read as a +167 mm
+            # offset, clamping a centred robot (the same scan then decided differently run to run).
+            front_mm = self._recent_front_mm(since=self._last_done_t)
             bound = self._recentre_bound_for_pose(recentre_nav.pose, front_mm)
             # Only a near, valid front echo (up to firmware RECENTER_MAX_FRONT_MM) can drive a fore-aft re-centre.
             # Keep the OPEN-edge exclusion only below open_min_mm (350 mm): an echo inside the current cell on a known
@@ -3020,10 +3276,6 @@ class EchoMazeBrainNode(Node):
                 self._finish_navigation(nav)
                 return
             wants_reobserve = nav.wants_reobserve
-
-        # Smart Core V2 L2a: the completion prior as a shadow, outside self._lock and before any motion.
-        # Nothing below reads it: exploration, map edges and motion cannot depend on it.
-        self._ml_shadow_after_decision(nav, action, obs)
 
         if action.primitive == Primitive.HALT:
             if wants_reobserve:
@@ -3132,7 +3384,10 @@ class EchoMazeBrainNode(Node):
         before_yaw = self._latest_yaw
         if action.primitive == Primitive.FWD_CELL:
             pre_front = self._pre_fwd_samples()
-            pre_side = (self._recent_side_mm("L"), self._recent_side_mm("R"))
+            # At-rest side ranges of THIS cell only: a bare 1.2 s window still held the previous cell's echoes, and
+            # their median decided at random whether the side-post check could verify the move.
+            pre_side = (self._recent_side_mm("L", since=self._last_done_t),
+                        self._recent_side_mm("R", since=self._last_done_t))
         else:
             pre_front = []
             pre_side = None
@@ -3143,8 +3398,13 @@ class EchoMazeBrainNode(Node):
             self._latest_obs = None      # nothing moved: the next tick re-senses and re-decides on the demoted edge
             return
         is_turn = action.primitive in (Primitive.TURN_L90, Primitive.TURN_R90, Primitive.TURN_180)
+        pending_heading_fix = None
         if is_turn:
-            turn_pre = (self._recent_front_mm(), self._recent_side_mm("L"), self._recent_side_mm("R"))
+            # At rest since the previous primitive only: a 1.2 s window still holds echoes from before/while the previous
+            # turn when the brain decides quickly, and the post-turn heading check would compare against the wrong heading.
+            since_t = self._last_done_t
+            turn_pre = (self._recent_front_mm(since=since_t), self._recent_side_mm("L", since=since_t),
+                        self._recent_side_mm("R", since=since_t))
         if nav.mode == NavMode.SCAN:
             ret = self._execute_primitive_detail(action.primitive, action.count, scan_motion=True)
         else:
@@ -3159,7 +3419,11 @@ class EchoMazeBrainNode(Node):
                 self._last_turn_backoff_mm = 0.0
             time.sleep(self.front_settle_s)
             self._wait_fresh_front_sample(0.6)
-            turn_post = (self._recent_front_mm(), self._recent_side_mm("L"), self._recent_side_mm("R"))
+            self._wait_fresh_side_sample(0.6)
+            # Only readings since the turn ended: the 1.2 s window otherwise mixes in echoes taken while rotating.
+            done_t = self._last_done_t
+            turn_post = (self._recent_front_mm(since=done_t), self._recent_side_mm("L", since=done_t),
+                         self._recent_side_mm("R", since=done_t))
             # sigma_fa: the pivot scrubs the chassis; the firmware's post-turn re-centre re-anchors it when it ran. A front
             # reading within 10 mm of the lattice after the turn proves the fore-aft offset is small -> anchored.
             # R34: the pivot always scrubs BOTH axes (a front anchor only fixes the fore-aft one) and a quarter turn swaps
@@ -3252,6 +3516,15 @@ class EchoMazeBrainNode(Node):
                 f"pre=[F={fmt(turn_pre[0])}, L={fmt(turn_pre[1])}, R={fmt(turn_pre[2])}] "
                 f"post=[F={fmt(turn_post[0])}, L={fmt(turn_post[1])}, R={fmt(turn_post[2])}]"
             )
+            if success and self.turn_heading_check_enabled:
+                heading_check = check_heading_after_turn(
+                    turn_pre, turn_post, quarter_turns_cw(action.primitive.name), post_heading,
+                    maze_map=nav.map, cell=(pose.r, pose.c), params=self.heading_params)
+                self.get_logger().info(
+                    f"[HEADING CHECK] {action.primitive.name} -> believed {post_heading.label}: "
+                    f"{heading_check.verdict} {heading_check.detail}")
+                if heading_check.verdict == "MISMATCH":
+                    pending_heading_fix = heading_check
         if reason == "SCAN_NOT_DISPATCHED":
             return
         if reason == "SCAN_CANCELLED" and action.primitive != Primitive.FWD_CELL:
@@ -3322,11 +3595,14 @@ class EchoMazeBrainNode(Node):
                        cell_pitch_mm=self.travel_params.pitch_mm,
                        full_move=clean_reason7_full)
             nav_advanced = (nav.pose != prev_pose)
+            if pending_heading_fix is not None and not nav.done:
+                self._apply_heading_correction(nav, pending_heading_fix)
             self._belief_pose = nav.pose
             if nav.done:
                 self._finish_navigation(nav)
                 return
         if not success and reason == "LINK_LOST":
+            self._link_cut_motion = action.primitive != Primitive.HALT
             return  # FAULT already latched: never retry / re-sense while the link is down
         if not success:
             pose_note = "position estimated" if nav.pose_provisional else "rechecking position"
@@ -3448,7 +3724,7 @@ class EchoMazeBrainNode(Node):
         self._belief_pose = nav.pose
         if not confirmed:
             self._scan_pose_needs_realign = True
-            self._scan_reason = "Scan paused with uncertain position. Place the robot using Recover before resuming."
+            self._scan_reason = "Scan paused with uncertain position. Place the car again before resuming."
 
     def _finish_scan_pause(self):
         """Called by the worker after the active primitive and verification return."""
@@ -3500,6 +3776,13 @@ class EchoMazeBrainNode(Node):
         elif nav.status in (NavStatus.SCAN_COMPLETE, NavStatus.SCAN_INCOMPLETE):
             self.stage = nav.status.value
             self._scan_reason = nav.fault_reason
+        elif (self.auto_resume and "link lost" in (nav.fault_reason or "") and self._fw_state != "FAULT_ESTOP"
+              and self._last_start is not None):
+            self._resume_request = self._last_start
+            self.stage = "RECONNECTING"
+            self.fault_reason = "connection lost: the run continues by itself when the car is back"
+            if self._link_cut_motion:
+                self._manual_pose_rebase(nav.pose, keep_invalid=True)   # the cut move: re-check the cell by sonar
         else:
             self.stage = "FAULT"
             self.fault_reason = nav.fault_reason or {
@@ -3533,7 +3816,10 @@ class EchoMazeBrainNode(Node):
                 cells = ", ".join(f"({r},{c})" for r, c in sorted(nav.goal_cells)) or "the goal"
                 reason = f"arrived: the observations match the map at the target {cells}"
             elif status == NavStatus.SCAN_COMPLETE:
-                reason = "scan complete: every reachable cell is surveyed and every sealing wall is confirmed"
+                if getattr(nav.scan, "partial_complete", False):
+                    reason = nav.fault_reason or "survey complete with unresolved edges left UNKNOWN"
+                else:
+                    reason = "scan complete: every reachable cell is surveyed and every sealing wall is confirmed"
             if nav.mode == NavMode.SCAN and getattr(nav, "scan", None) is not None:
                 progress = nav.scan.progress()
                 extra = {"progress": {"coverage_pct": progress.get("coverage_pct"),
@@ -3560,9 +3846,150 @@ class EchoMazeBrainNode(Node):
                 time.sleep(0.1)
                 continue
             if self.stage in ("ESCAPING", "NAVIGATING", "EXPLORING", "SCANNING"):
-                self._navigation_tick()
+                try:
+                    self._navigation_tick()
+                except Exception as exc:  # noqa: BLE001 - the loop must survive: an escaped error used to kill it
+                    self._autonomy_tick_failed(exc)
             else:
                 time.sleep(0.1)
+
+    def _arbitrate_look_heading(self, obs: CellObservation) -> None:
+        """Sensor roles: the gyro turns the car, the ultrasonics position it. When the gyro's cardinal for this look
+        disagrees with the believed heading, the at-rest ranges decide against this cell's confirmed map edges
+        (core.heading_check.arbitrate_gyro_heading). If they reject the gyro's cardinal, keep the belief and re-anchor
+        the firmware-to-maze frame so later looks agree; otherwise the gyro's measured rotation stands (as before)."""
+        nav = self.navigator
+        if (not self.turn_heading_check_enabled or nav is None or not self.use_absolute_heading
+                or obs.heading is None or self.arm_heading_reference is None):
+            return
+        pose = nav.pose
+        if obs.heading == pose.heading or not nav.map.is_inside(pose.r, pose.c):
+            return
+        left, right = obs.side_mm if obs.side_mm else (None, None)
+        front = obs.front_state[1] if obs.front_state and obs.front_state[0] == "echo" else None
+        result = arbitrate_gyro_heading((front, left, right), pose.heading, obs.heading, nav.map, (pose.r, pose.c),
+                                        params=self.heading_params)
+        self.get_logger().info(f"[HEADING ARBITER] {result.detail}")
+        if not result.sonar_overrode_gyro:
+            return
+        shift = (int(result.heading) - int(obs.heading)) % 4
+        self.arm_heading_reference = Direction((int(self.arm_heading_reference) + shift) % 4)
+        obs.heading = result.heading
+        self.heading_corrections += 1
+        self.get_logger().warn(f"[HEADING ARBITER] gyro frame re-anchored by sonar: {result.detail}")
+        self._why("HEADING_CHECK", "GYRO_REJECTED",
+                  f"the gyro reported a different cardinal but the ultrasonic ranges confirm "
+                  f"{result.heading.label}: {result.detail}", nav, decided_by="rule:sonar_heading_arbiter")
+
+    def _state_snapshot_locked(self) -> dict:
+        pose = self.navigator.pose if (self.navigator is not None and self._running) else self._belief_pose
+        mission = None
+        if self._resume_request is not None:
+            mission = {"mode": self._resume_request[0], "goals": self._resume_request[1]}
+        elif self._running and self._last_start is not None:
+            mission = {"mode": self._last_start[0], "goals": self._last_start[1]}
+        return {
+            "geometry": self.geometry.to_dict(),
+            "pose": {"r": int(pose.r), "c": int(pose.c), "h": int(pose.heading)},
+            "arm_ref": int(self.arm_heading_reference),
+            "mission": mission,
+        }
+
+    def _save_state_now(self) -> None:
+        """Write the durable state if it changed. Never raises: a full disk must not stop the robot."""
+        if not self.state_file:
+            return
+        with self._lock:
+            snap = self._state_snapshot_locked()
+        if snap == self._last_saved_snapshot:
+            return
+        try:
+            save_state(self.state_file, dict(snap, saved_at=time.time()))
+            self._last_saved_snapshot = snap
+        except OSError as exc:
+            self.get_logger().warn(f"[STATE] could not save {self.state_file}: {exc}")
+
+    def _state_tick(self) -> None:
+        """2 Hz: save the position/mission, and continue a run that a link loss interrupted (auto_resume)."""
+        self._save_state_now()
+        if not self.auto_resume:
+            return
+        call_arm = False
+        with self._lock:
+            req = self._resume_request
+            if req is None or self._running:
+                return
+            st = self._fw_state
+            if st == "FAULT_ESTOP":
+                self._resume_request = None
+                self.stage, self.fault_reason = "FAULT", "E-STOP: the run does not continue by itself; press Start"
+                return
+            fresh = self._robot_state_topic_t is not None and time.monotonic() - self._robot_state_topic_t < 1.0
+            if not fresh:
+                return
+            if st == "ARMED":
+                mode, goals = req
+                self._resume_request = None
+                try:
+                    msg = self._start_navigation(mode, [tuple(g) if isinstance(g, list) else g for g in goals])
+                except ValueError as exc:
+                    self.stage, self.fault_reason = "FAULT", f"could not continue the run after reconnecting: {exc}"
+                    self.get_logger().error(f"[RESUME] {self.fault_reason}")
+                    return
+                self._link_cut_motion = False
+                self.resumes += 1
+                self.get_logger().warn(f"[RESUME] car is back: {msg}")
+                self._note_owner("RESUMED", f"connection restored: {msg}")
+                return
+            if st in ("FAULT_LINK", "DISARMED") and time.monotonic() - self._resume_arm_t >= self.auto_resume_arm_retry_s:
+                self._resume_arm_t = time.monotonic()
+                call_arm = True
+        if call_arm and self.arm_client.service_is_ready():
+            self.get_logger().warn(f"[RESUME] car reconnected ({st}): arming to continue the run")
+            self.arm_client.call_async(Trigger.Request())
+
+    def _apply_heading_correction(self, nav, check) -> None:
+        """Caller holds self._lock, after nav.commit() of the turn. The sonar ranges showed the car faces
+        ``check.offset`` quarter turns (clockwise) away from the heading the gyro reported. Rotate the belief AND the
+        firmware-to-maze frame (arm_heading_reference), so later CELL_OBS headings - which the navigator trusts
+        (use_absolute_heading) - agree with the corrected heading instead of undoing it. Position is unchanged; the
+        pose is marked uncertain so the next look re-verifies it."""
+        old = nav.pose
+        new_heading = Direction((int(old.heading) + check.offset) % 4)
+        nav.tracker.set_pose(Pose(old.r, old.c, new_heading))
+        self.arm_heading_reference = Direction((int(self.arm_heading_reference) + check.offset) % 4)
+        nav.pose_certain = False
+        self.heading_corrections += 1
+        reason = (f"after the turn the sonar ranges contradict the gyro heading {old.heading.label}: the car faces "
+                  f"{new_heading.label} ({check.detail}); heading and frame corrected, pose re-verified at the next look")
+        self.get_logger().warn(f"[HEADING CHECK] corrected {old.heading.label} -> {new_heading.label}: {check.detail}")
+        self._why("HEADING_CHECK", "CORRECTED", reason, nav, decided_by="rule:turn_heading_check")
+
+    AUTONOMY_ERROR_REASON = "autonomy error: run stopped safely (see brain log)"
+
+    def _autonomy_tick_failed(self, exc: BaseException) -> None:
+        """An unexpected error in a navigation tick ends the run as a visible FAULT and stops the car.
+
+        Before this, the exception killed the autonomy thread: the stage stayed ESCAPING/SCANNING and every later
+        Start was accepted but never executed. Fail closed: STOP is queued, the run is final, nothing re-arms."""
+        import traceback
+        detail = f"{type(exc).__name__}: {exc}"
+        self.get_logger().error(f"{self.AUTONOMY_ERROR_REASON}: {detail}\n{traceback.format_exc()}")
+        with self._lock:
+            nav = self.navigator
+            try:
+                if nav is not None and not nav.done:
+                    nav.fault_reason = self.AUTONOMY_ERROR_REASON
+                    nav.fault_detail = detail
+                    nav.status = NavStatus.FAULT
+                    self._finish_navigation(nav)
+                    return
+            except Exception as inner:  # noqa: BLE001 - fall through to the minimal latch below
+                self.get_logger().error(f"finishing the failed run also failed: {type(inner).__name__}: {inner}")
+            self._running = False
+            self._stop_pending = True
+            self.stage = "FAULT"
+            self.fault_reason = self.AUTONOMY_ERROR_REASON
 
     def _record_decision(self, outcome, action, reason, pose, extra=None, **evidence):
         """Append one explanation to the decision ring and, beside it, one structured WhyRecord.
@@ -3853,36 +4280,6 @@ class EchoMazeBrainNode(Node):
             except Exception as exc:  # noqa: BLE001
                 self._why_warn(kind, exc)
 
-    def _ml_shadow_after_decision(self, nav, action, obs=None) -> None:
-        """Smart Core V2 L2a: score the map the way the completion prior would, for the log only.
-
-        Runs on the autonomy thread outside self._lock, after the decision and before any motion, and only
-        when ``ml_completion_shadow`` is on and a model loaded. The model reads a copy of the map. Nothing is
-        returned to the caller and no navigation path reads ``_ml_completion_last``: exploration, map edges
-        and motion cannot depend on it.
-
-        TOTAL: no exception leaves this method. The autonomy loop has no exception handling, so anything that
-        escaped here would kill its thread and leave the stage 'SCANNING' for good (the scan test caught
-        exactly that on the first run of this integration: a wrong call signature). Any failure switches the
-        shadow off and is logged once per error type."""
-        try:
-            shadow = self._ml_completion
-            if shadow is None or getattr(nav, "mode", None) != NavMode.SCAN:
-                return
-            result = shadow.evaluate(nav.map, nav.pose, action)
-            result["decision_seq"] = self._decision_seq
-            self._ml_completion_last = result
-            self.get_logger().info(shadow.summary_line(result))
-        except Exception as exc:  # noqa: BLE001 - an ill shadow switches itself off, it never stops the scan
-            self._ml_completion = None
-            kind = type(exc).__name__
-            if kind not in self._ml_shadow_warned:
-                self._ml_shadow_warned.add(kind)
-                try:
-                    self.get_logger().warn(f"{completion_shadow.LOG_TAG} switched off after {kind}: {exc}")
-                except Exception:  # noqa: BLE001 - not even the warning may escape
-                    pass
-
     def _release_navigator_pose(self) -> None:
         """Caller holds self._lock. The Navigator stops here and its pose becomes the manual-mode belief.
 
@@ -3932,12 +4329,14 @@ class EchoMazeBrainNode(Node):
             # must NOT prefill a stale cell (owner complaint 2026-11-18).
             "pose_known": self._manual_pose_valid and not provisional,
             "travel_corrections": self.travel_corrections,
+            "heading_corrections": self.heading_corrections,
             "travel_unverified": self.travel_unverified,
             "front_check_failures": self.front_check_failures,
             "graze_downgrades": self.graze_downgrades,
             "partial_travel": (dict(self.navigator.partial_travel)
                                if self.navigator is not None else None),
             "realign_count": self.realign_count,
+            "resumes": self.resumes,
             "heading_frame_valid": self._heading_frame_valid,
             "exit": ({"row": exit_edge[0], "col": exit_edge[1], "side": exit_edge[2].label}
                      if exit_edge else None),
@@ -3978,15 +4377,6 @@ class EchoMazeBrainNode(Node):
                 self._why_warn("maze_parts", exc)
                 ms_dict["maze_parts"] = {"available": False, "part": "unknown",
                                          "reason": f"maze parts not computable ({type(exc).__name__})"}
-            if self.ml_completion_shadow:
-                # Advisory block of the completion prior (L2a): published only while the shadow is on.
-                ms_dict["ml_completion_shadow"] = {
-                    "enabled": True, "loaded": self._ml_completion is not None, "advisory": True}
-                try:
-                    json.dumps(self._ml_completion_last)                # the block must stay serialisable
-                    ms_dict["ml_completion_shadow"].update(self._ml_completion_last or {})
-                except (TypeError, ValueError) as exc:
-                    ms_dict["ml_completion_shadow"]["unreadable"] = type(exc).__name__
             # Snapshot the ring under the lock that protects decision writes.
             with self._decision_lock:
                 decision_copy = [dict(entry, pose=dict(entry["pose"])) for entry in self._decision_log]

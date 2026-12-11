@@ -183,29 +183,17 @@ def test_sensor_dropouts_and_blanking_zone():
     explorer.observe(pose, dead_side_obs)
 
 
-def test_markov_localizer_profiles_and_ml_weights():
-    """Markov localizer behaves correctly under w=0.0 rules, ML blending, and profile flags."""
+def test_markov_localizer_rules_update_is_deterministic():
+    """Two localizers fed the same observation against the same map end with identical beliefs."""
     maze_map = MazeMap(4, 4, known_border=False)
     maze_map.set_wall(0, 0, Direction.NORTH, WallState.WALL, confidence=1.0)
-
-    # 1. w=0.0 rules identity
-    loc_r = MarkovGridLocalizer(4, 4, ml_acoustic_weight=0.0)
-    loc_w0 = MarkovGridLocalizer(4, 4, ml_acoustic_weight=0.0)
+    loc_a = MarkovGridLocalizer(4, 4)
+    loc_b = MarkovGridLocalizer(4, 4)
     obs = CellObservation(walls={"F": True, "L": True, "R": False}, side_mm=(100.0, 450.0), front_state=("echo", 61.0))
-    loc_r.update(obs, maze_map)
-    loc_w0.update(obs, maze_map)
-    assert np.array_equal(loc_r.P, loc_w0.P)
-
-    # 2. Shadow mode does not alter P
-    loc_shadow = MarkovGridLocalizer(4, 4, ml_acoustic_weight=0.5, ml_acoustic_shadow=True)
-    loc_shadow.update(obs, maze_map)
-    assert np.array_equal(loc_r.P, loc_shadow.P)
-    assert any("[ML] shadow step" in line for line in loc_shadow.markov_log)
-
-    # 3. Missing model logs exactly 1 warning and continues
-    loc_missing = MarkovGridLocalizer(4, 4, ml_acoustic_model_path="/nonexistent_model.json", ml_acoustic_weight=0.5)
-    loc_missing.update(obs, maze_map)
-    assert any("[ML] Failed to load" in line for line in loc_missing.markov_log)
+    loc_a.update(obs, maze_map)
+    loc_b.update(obs, maze_map)
+    assert np.array_equal(loc_a.P, loc_b.P)
+    assert abs(float(np.sum(loc_a.P)) - 1.0) < 1e-9
 
 
 def test_scan_explorer_handles_known_border_map_without_unhandled_crash():

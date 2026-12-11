@@ -1,0 +1,11 @@
+# Set the maze the owner built: rows, columns and the cell size. Accepted while no autonomous run is active.
+# inner_mm: inside of one cell, wall to wall (300..600); wall_mm: wall thickness (3..50). Pitch = inner + wall.
+# Applied to the brain (map, every distance rule), the bridge and the firmware (/maze/geometry), and saved.
+# rows/cols <= 0 or inner_mm <= 0 = read only: answer the current configuration in message (JSON).
+int16 rows
+int16 cols
+float32 inner_mm
+float32 wall_mm
+---
+bool success
+string message

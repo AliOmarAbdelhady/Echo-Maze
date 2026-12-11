@@ -144,13 +144,13 @@ def test_tight_pivot_scrub_hazard_marks_uncertain(make, monkeypatch):
     # Post-turn readings centered
     turn_post_centered = {"L": 100.0, "R": 100.0, "F": 1000.0}
 
-    def mock_recent_side(side):
+    def mock_recent_side(side, **_kw):
         if hasattr(h, "_in_post_turn") and h._in_post_turn:
             return turn_post_centered.get(side)
         return turn_pre_tight.get(side)
 
     monkeypatch.setattr(h, "_recent_side_mm", mock_recent_side)
-    monkeypatch.setattr(h, "_recent_front_mm", lambda: 1000.0)
+    monkeypatch.setattr(h, "_recent_front_mm", lambda *a, **k: 1000.0)
     monkeypatch.setattr(h, "_execute_primitive_detail", lambda *a, **k: (True, "", 0))
     monkeypatch.setattr(h, "_resense", lambda: True)
 
@@ -187,13 +187,13 @@ def test_wide_pivot_maintains_certainty(make, monkeypatch):
     turn_pre_clear = {"L": 100.0, "R": 100.0}
     turn_post_clear = {"L": 100.0, "R": 100.0, "F": 1000.0}
 
-    def mock_recent_side(side):
+    def mock_recent_side(side, **_kw):
         if hasattr(h, "_in_post_turn") and h._in_post_turn:
             return turn_post_clear.get(side)
         return turn_pre_clear.get(side)
 
     monkeypatch.setattr(h, "_recent_side_mm", mock_recent_side)
-    monkeypatch.setattr(h, "_recent_front_mm", lambda: 1000.0)
+    monkeypatch.setattr(h, "_recent_front_mm", lambda *a, **k: 1000.0)
     monkeypatch.setattr(h, "_execute_primitive_detail", lambda *a, **k: (True, "", 0))
     monkeypatch.setattr(h, "_resense", lambda: True)
 

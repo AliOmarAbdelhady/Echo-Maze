@@ -1,5 +1,7 @@
-"""/brain/realign: place the robot in the brain's frame, accepted ONLY while DISARMED."""
+"""/brain/realign: place the robot in the brain's frame. DISARMED: the next ARM takes this facing as k=0. ARMED
+(owner decision 2026-12-09, the car is always armed): the gyro's present cardinal maps the frame."""
 import json
+import math
 import time
 
 import rclpy
@@ -7,7 +9,7 @@ from std_msgs.msg import String
 
 from echomaze_interfaces.srv import Realign, SetAutonomy
 from echomaze_brain.core.maze_generator import generate_perfect_maze
-from echomaze_brain.core.types import Direction, WallState
+from echomaze_brain.core.types import Direction, WallState, heading_from_arm_reference
 
 from test_brain_node_modes import make  # noqa: F401  (fixture)
 
@@ -23,13 +25,58 @@ def feed(h, *states):
         h.brain._on_robot_state(String(data=st))
 
 
-def test_refused_while_armed_and_changes_nothing(make):
+def yaw(h, k_quarters, age_s=0.0):
+    h.brain._latest_yaw = (time.monotonic() - age_s, k_quarters * math.pi / 2)
+
+
+def test_accepted_while_armed_maps_the_gyro_frame(make):
     h = make(generate_perfect_maze(4, 4, seed=31), 4, 4)            # harness leaves the robot ARMED
+    h.brain.fault_reason, h.brain.stage = "old fault", "FAULT"
+    yaw(h, 1)                                                       # car turned one quarter CCW since its ARM
+    r = realign(h, 2, 1, int(Direction.SOUTH))
+    assert r.success is True and "facing S" in r.message
+    b = h.brain
+    assert (b._belief_pose.r, b._belief_pose.c, b._belief_pose.heading) == (2, 1, Direction.SOUTH)
+    assert b.arm_heading_reference == Direction.WEST                # (S + 1) mod 4: maze = (ref - k) mod 4 = S
+    assert heading_from_arm_reference(b.arm_heading_reference, 1) == Direction.SOUTH
+    assert b.stage == "IDLE" and b.fault_reason == "" and b._heading_frame_valid is True
+    # Still armed afterwards: a later DISARMED->ARM (car reboot) is a re-arm, not a first arm.
+    assert b._ever_armed is True and b.realign_count == 1
+
+
+def test_armed_yaw_rounds_to_the_nearest_cardinal(make):
+    h = make(generate_perfect_maze(4, 4, seed=31), 4, 4)
+    h.brain._latest_yaw = (time.monotonic(), -math.pi / 2 + 0.3)  # about -73 deg: k = 3 (one quarter CW)
+    assert realign(h, 0, 0, int(Direction.NORTH)).success is True
+    assert h.brain.arm_heading_reference == Direction.WEST       # (N + 3) mod 4
+
+
+def test_armed_without_fresh_gyro_is_refused_and_changes_nothing(make):
+    h = make(generate_perfect_maze(4, 4, seed=31), 4, 4)
     before = (h.brain._belief_pose, h.brain.arm_heading_reference, h.brain.stage)
+    h.brain._latest_yaw = None
+    assert "heading" in realign(h, 2, 1, 2).message
+    yaw(h, 0, age_s=5.0)
     r = realign(h, 2, 1, 2)
-    assert r.success is False and "DISARM first" in r.message and "ARMED" in r.message
+    assert r.success is False and "heading" in r.message
     assert (h.brain._belief_pose, h.brain.arm_heading_reference, h.brain.stage) == before
     assert h.brain.realign_count == 0
+
+
+def test_armed_while_a_run_is_moving_is_refused(make):
+    h = make(generate_perfect_maze(4, 4, seed=31), 4, 4)
+    yaw(h, 0)
+    h.brain._running = True
+    r = realign(h, 2, 1, 2)
+    assert r.success is False and "stopping" in r.message and h.brain.realign_count == 0
+
+
+def test_refused_on_estop_latch(make):
+    h = make(generate_perfect_maze(4, 4, seed=31), 4, 4)
+    feed(h, "FAULT_ESTOP")
+    yaw(h, 0)
+    r = realign(h, 2, 1, 2)
+    assert r.success is False and "FAULT_ESTOP" in r.message and h.brain.realign_count == 0
 
 
 def test_refused_while_robot_state_unknown(make):

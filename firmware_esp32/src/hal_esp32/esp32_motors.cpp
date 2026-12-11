@@ -1,5 +1,6 @@
 #include "esp32_motors.h"
 #include <stdlib.h>
+#include "robot_config.h"
 
 namespace echomaze {
 namespace esp32 {
@@ -97,6 +98,10 @@ void Esp32Motors::stepSlew() {
 }
 
 void Esp32Motors::applyHardwareOutputs(int16_t left, int16_t right) {
+    // Per-side wiring polarity (robot_config.h); logical +PWM always means "forward".
+    if (config::MOTOR_LEFT_INVERTED) left = static_cast<int16_t>(-left);
+    if (config::MOTOR_RIGHT_INVERTED) right = static_cast<int16_t>(-right);
+
     // Left motor direction
     if (left > 0) {
         digitalWrite(PIN_MOTOR_L_IN1, HIGH);
