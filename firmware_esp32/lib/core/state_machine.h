@@ -14,6 +14,7 @@
 #include "battery_monitor.h"
 #include "primitive_controller.h"
 #include "wall_classifier.h"
+#include "horn.h"
 
 namespace echomaze {
 namespace core {
@@ -72,6 +73,10 @@ public:
     proto::DriveMode getDriveMode() const { return driveMode_; }
     uint8_t getFaultFlags() const { return faultFlags_; }
 
+    /** Optional horn buzzer (v2.4). Without it CMD_HORN answers ERROR(UNSUPPORTED) and HORN is not advertised. */
+    void attachBuzzer(IBuzzer *buzzer) { horn_.attach(buzzer); }
+    const Horn &getHorn() const { return horn_; }
+
     PrimitiveController &getPrimitiveController() { return primitiveController_; }
     BatteryMonitor &getBatteryMonitor() { return batteryMonitor_; }
     Watchdog &getWatchdog() { return watchdog_; }
@@ -110,6 +115,7 @@ private:
     BatteryMonitor batteryMonitor_;
     PrimitiveController primitiveController_;
     WallClassifier wallClassifier_;
+    Horn horn_;
 
     uint32_t sessionId_;
     uint16_t outSeq_;

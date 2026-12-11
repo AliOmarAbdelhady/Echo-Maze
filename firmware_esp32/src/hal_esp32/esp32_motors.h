@@ -40,6 +40,11 @@ public:
      */
     void stepSlew();
 
+    /** Both commanded and applied PWM are zero (no drive, slew finished). */
+    bool isStill() const {
+        return targetPwmL_ == 0 && targetPwmR_ == 0 && appliedPwmL_ == 0 && appliedPwmR_ == 0;
+    }
+
 private:
     void applyHardwareOutputs(int16_t left, int16_t right);
     static int16_t slewToward(int16_t current, int16_t target, int16_t maxDelta);

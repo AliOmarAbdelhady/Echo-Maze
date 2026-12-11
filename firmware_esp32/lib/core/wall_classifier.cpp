@@ -20,7 +20,10 @@ proto::CellObsMsg WallClassifier::classify(IRange &range, int16_t cellX, int16_t
 
     // Left wall detection (nominal 100mm in 35cm cell); >SIDE_GRAZE_UNKNOWN_MM on a flank is a
     // corner-post graze, not this cell's wall: UNKNOWN (no evidence), same rule as finish().
-    if (leftValid && leftMm > 0 && leftMm <= sideThresholdMm_) {
+    if (!leftValid || leftMm <= 0) {
+        walls |= UNKNOWN_LEFT;
+        obs.confidence_left = 0;
+    } else if (leftMm <= sideThresholdMm_) {
         if (leftMm > SIDE_GRAZE_UNKNOWN_MM) {
             walls |= UNKNOWN_LEFT;
             obs.confidence_left = 0;
@@ -33,7 +36,10 @@ proto::CellObsMsg WallClassifier::classify(IRange &range, int16_t cellX, int16_t
     }
 
     // Front wall detection
-    if (frontValid && frontMm > 0 && frontMm <= frontThresholdMm_) {
+    if (!frontValid || frontMm <= 0) {
+        walls |= UNKNOWN_FRONT;
+        obs.confidence_front = 0;
+    } else if (frontMm <= frontThresholdMm_) {
         walls |= WALL_FRONT;
         obs.confidence_front = (frontMm <= 150) ? 100 : static_cast<uint8_t>(80 + ((frontThresholdMm_ - frontMm) * 20) / 70);
     } else {
@@ -41,7 +47,10 @@ proto::CellObsMsg WallClassifier::classify(IRange &range, int16_t cellX, int16_t
     }
 
     // Right wall detection (nominal 100mm in 35cm cell); graze rule as for the left side.
-    if (rightValid && rightMm > 0 && rightMm <= sideThresholdMm_) {
+    if (!rightValid || rightMm <= 0) {
+        walls |= UNKNOWN_RIGHT;
+        obs.confidence_right = 0;
+    } else if (rightMm <= sideThresholdMm_) {
         if (rightMm > SIDE_GRAZE_UNKNOWN_MM) {
             walls |= UNKNOWN_RIGHT;
             obs.confidence_right = 0;

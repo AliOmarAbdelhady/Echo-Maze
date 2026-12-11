@@ -5,6 +5,7 @@
 #define FWD_TRACE(...) do {} while (0)
 #endif
 #include "primitive_controller.h"
+#include "cell_geometry.h"
 #include <stdlib.h>
 #include <math.h>
 
@@ -83,7 +84,7 @@ PrimitiveController::PrimitiveController()
       netTicksTraveled_(0),
       encoderMode_(false),
       batteryMv_(0),
-      cellMs_(config::CELL_MS),
+      cellMs_(geom::cellMs()),
       rangeFallback_(false),
       headingRefCdeg_(0),
       fwdCardinalIdx_(0),
@@ -195,12 +196,12 @@ bool PrimitiveController::start(const proto::CmdPrimitiveMsg &cmd,
         case static_cast<uint8_t>(proto::PrimitiveType::FWD_CELL): {
             uint8_t cellCount = (cmd.param >= 1) ? cmd.param : 1;
             targetTicks_ = cellCount * config::TICKS_PER_CELL;
-            cellMs_ = config::CELL_MS;
+            cellMs_ = geom::cellMs();
             if (batteryMv_ > 0) {
                 uint32_t permille = (static_cast<uint32_t>(config::REF_BATTERY_MV) * 1000u) / batteryMv_;
                 if (permille < config::CELL_MS_COMP_MIN_PERMILLE) permille = config::CELL_MS_COMP_MIN_PERMILLE;
                 if (permille > config::CELL_MS_COMP_MAX_PERMILLE) permille = config::CELL_MS_COMP_MAX_PERMILLE;
-                cellMs_ = (config::CELL_MS * permille + 500) / 1000;
+                cellMs_ = (geom::cellMs() * permille + 500) / 1000;
             }
             // Cruise (time model) + the whole align phase + margin.
             deadlineMs_ = nowMs + cellCount * cellMs_ + config::FWD_ALIGN_MAX_MS + config::CELL_TIMEOUT_MARGIN_MS;
@@ -261,13 +262,13 @@ bool PrimitiveController::start(const proto::CmdPrimitiveMsg &cmd,
             int16_t frontMm = 0;
             bool valid = false;
             range.getFrontSonar(frontMm, valid);
-            const int expectedMm = config::FRONT_STOP_MM + cellCount * config::CELL_LENGTH_MM;
+            const int expectedMm = geom::frontStopMm() + cellCount * geom::cellLengthMm();
             if (valid && frontMm > 0) {
                 noteFrontValid(frontMm, nowMs);
                 const bool closeNow = frontMm <= config::FRONT_IMMEDIATE_OBSTACLE_MM;
                 const bool closeEarlyWall =
-                    frontMm <= config::FRONT_STOP_MM + config::CELL_LENGTH_MM &&
-                    frontMm < expectedMm - config::FRONT_GATE_WINDOW_MM;
+                    frontMm <= geom::frontStopMm() + geom::cellLengthMm() &&
+                    frontMm < expectedMm - geom::frontGateWindowMm();
                 if (closeNow || closeEarlyWall) {
                     motor.stop();
                     status_ = PrimitiveStatus::FAILED;
@@ -361,12 +362,12 @@ bool PrimitiveController::start(const proto::CmdPrimitiveMsg &cmd,
         case static_cast<uint8_t>(proto::PrimitiveType::RECENTRE): {
             // Brain-requested wide fore-aft re-centre (batch-7 RCA A2, design question Q4): standing still, heading held,
             // measure -> fold onto the lattice -> creep in verified steps. No heading change, no turn.
-            cellMs_ = config::CELL_MS;
+            cellMs_ = geom::cellMs();
             if (batteryMv_ > 0) {
                 uint32_t permille = (static_cast<uint32_t>(config::REF_BATTERY_MV) * 1000u) / batteryMv_;
                 if (permille < config::CELL_MS_COMP_MIN_PERMILLE) permille = config::CELL_MS_COMP_MIN_PERMILLE;
                 if (permille > config::CELL_MS_COMP_MAX_PERMILLE) permille = config::CELL_MS_COMP_MAX_PERMILLE;
-                cellMs_ = (config::CELL_MS * permille + 500) / 1000;
+                cellMs_ = (geom::cellMs() * permille + 500) / 1000;
             }
             deadlineMs_ = nowMs + config::RECENTER_WIDE_MAX_MS;
             fwdCardinalIdx_ = cardinalIndexOf(initialHeadingCdeg_);
@@ -504,7 +505,7 @@ PrimitiveStatus PrimitiveController::updateAlign(IMotor &motor, IRange &range, I
         if (alignEstValid_) {
             const int startRefMm = fwdStartFrontMm_ > 0
                 ? static_cast<int>(fwdStartFrontMm_)
-                : static_cast<int>(config::FRONT_STOP_MM) + static_cast<int>(cells) * config::CELL_LENGTH_MM;
+                : static_cast<int>(geom::frontStopMm()) + static_cast<int>(cells) * geom::cellLengthMm();
             const int achievedMm = startRefMm - alignEstMm_;
             if (achievedMm < config::FWD_ANCHOR_MIN_TRAVEL_MM) {
                 FWD_TRACE("TRACE FAIL8 t=%u anchor=%d est=%d achieved=%d\n", (unsigned)(nowMs-startTimeMs_), startRefMm, alignEstMm_, achievedMm);
@@ -568,7 +569,7 @@ PrimitiveStatus PrimitiveController::updateAlign(IMotor &motor, IRange &range, I
         status_ = PrimitiveStatus::COMPLETED;
         return status_;
     };
-    const float speedScale = static_cast<float>(config::CELL_MS) / static_cast<float>(cellMs_);
+    const float speedScale = static_cast<float>(geom::cellMs()) / static_cast<float>(cellMs_);
     // Start a creep move of `dist` mm in direction dir (+1 toward the wall).
     auto startMove = [&](int dir, int dist) {
         if (dir < 0 && dist > config::FWD_ALIGN_MAX_BACK_MM) dist = config::FWD_ALIGN_MAX_BACK_MM;
@@ -647,7 +648,7 @@ PrimitiveStatus PrimitiveController::updateAlign(IMotor &motor, IRange &range, I
             // there is no echo at rest now = the nose is inside the dead zone. One bounded back-off (<= 40 mm, cap 80): an
             // overshoot only grows the tail gap (50 mm nominal + the overshoot), so the reverse cannot reach a rear wall.
             if (!alignRecoverDone_ && alignIter_ >= 1 && alignPrevN_ > 0 && alignEstValid_ &&
-                alignEstMm_ <= config::FWD_ALIGN_DEADZONE_EST_MM) {
+                alignEstMm_ <= geom::fwdAlignDeadzoneEstMm()) {
                 alignRecoverDone_ = true;
                 alignPrevN_ = 0;
                 deadlineMs_ += config::FWD_ALIGN_VERIFY_EXTRA_MS;     // the recovery back-off + its measurement
@@ -693,7 +694,7 @@ PrimitiveStatus PrimitiveController::updateAlign(IMotor &motor, IRange &range, I
         alignEstMm_ = static_cast<int16_t>(est);
         alignEstValid_ = est <= config::FWD_ALIGN_CAPTURE_MM;
         if (est > config::FWD_ALIGN_CAPTURE_MM) return finish(false);                               // wall belongs to a later cell
-        const int e = est - config::FWD_ALIGN_TARGET_MM;
+        const int e = est - geom::fwdAlignTargetMm();
         FWD_TRACE("TRACE measure t=%u n=%d m=%d est=%d e=%d iter=%d samples=%d,%d,%d,%d\n",(unsigned)(nowMs-startTimeMs_),alignN_,m,est,e,alignIter_,alignBuf_[0],alignBuf_[1],alignBuf_[2],alignBuf_[3]);
         const int tol = alignIter_ == 0 ? config::FWD_ALIGN_TOL_MM : config::FWD_ALIGN_REFINE_TOL_MM;
         if (abs(e) <= tol) return finish(false);
@@ -776,8 +777,8 @@ PrimitiveStatus PrimitiveController::updateFwd(IMotor &motor, IRange &range, IIm
                 int32_t sum = 0;
                 for (uint8_t i = 0; i < anchorN_; ++i) sum += anchorBuf_[i];
                 const int16_t refined = static_cast<int16_t>(sum / anchorN_);
-                const int diff = refined - (static_cast<int>(config::FRONT_STOP_MM) +
-                                            static_cast<int>(cells) * config::CELL_LENGTH_MM);
+                const int diff = refined - (static_cast<int>(geom::frontStopMm()) +
+                                            static_cast<int>(cells) * geom::cellLengthMm());
                 fwdStartFrontMm_ = (diff >= -config::FWD_START_OFFSET_WINDOW_MM &&
                                     diff <=  config::FWD_START_OFFSET_WINDOW_MM) ? refined : 0;
             }
@@ -796,13 +797,13 @@ PrimitiveStatus PrimitiveController::updateFwd(IMotor &motor, IRange &range, IIm
     // fall back to the assumed centred position when the front was open at the start.
     const int expectedStartMm = fwdStartFrontMm_ > 0
         ? static_cast<int>(fwdStartFrontMm_)
-        : static_cast<int>(config::FRONT_STOP_MM) + cells * config::CELL_LENGTH_MM;
+        : static_cast<int>(geom::frontStopMm()) + cells * geom::cellLengthMm();
 
     // Distance-travelled BOUNDS for the safety checks (the robot sits still for ~150 ms at start and after a pause).
     {
         const uint32_t dtMs = nowMs - lastTickMs_;   // a stalled control loop still moved the robot
         const float speed = blindPaused_ ? 0.0f :
-                            config::CRUISE_SPEED_MM_S * (static_cast<float>(config::CELL_MS) / static_cast<float>(cellMs_));
+                            config::CRUISE_SPEED_MM_S * (static_cast<float>(geom::cellMs()) / static_cast<float>(cellMs_));
         const uint32_t sinceMoveMs = nowMs - moveStartMs_;
         if (sinceMoveMs > config::FWD_STARTUP_MIN_LAG_MS) {
             const uint32_t hiMovingMs = sinceMoveMs - config::FWD_STARTUP_MIN_LAG_MS;
@@ -953,10 +954,10 @@ PrimitiveStatus PrimitiveController::updateFwd(IMotor &motor, IRange &range, IIm
             latErr = leftMm - rightMm;                    // > 0: closer to the right wall -> demand yaw left
             hasLatErr = true;
         } else if (leftInCorridor) {
-            latErr = static_cast<int16_t>(2 * (leftMm - config::SIDE_CENTER_TARGET_MM));
+            latErr = static_cast<int16_t>(2 * (leftMm - geom::sideCenterTargetMm()));
             hasLatErr = true;
         } else if (rightInCorridor) {
-            latErr = static_cast<int16_t>(-2 * (rightMm - config::SIDE_CENTER_TARGET_MM));
+            latErr = static_cast<int16_t>(-2 * (rightMm - geom::sideCenterTargetMm()));
             hasLatErr = true;
         }
         if (hasLatErr) {
@@ -1122,17 +1123,17 @@ PrimitiveStatus PrimitiveController::updateRecentre(IMotor &motor, IRange &range
             if (measured < config::RECENTER_MIN_FRONT_MM || measured > config::RECENTER_MAX_FRONT_MM) {
                 return finishRecentre();
             }
-            const int targetCanon = config::FWD_ALIGN_TARGET_MM;
+            const int targetCanon = geom::fwdAlignTargetMm();
             int nearestCanon = targetCanon;
             int bestDist = abs(measured - targetCanon);
             for (int k = 1; k <= 2; ++k) {
-                int cand = targetCanon + k * config::CELL_LENGTH_MM;
+                int cand = targetCanon + k * geom::cellLengthMm();
                 int d = abs(measured - cand);
                 if (d < bestDist) { bestDist = d; nearestCanon = cand; }
             }
-            int fromBoundary = abs((measured - targetCanon) % config::CELL_LENGTH_MM);
-            if (fromBoundary > config::CELL_LENGTH_MM / 2) fromBoundary = config::CELL_LENGTH_MM - fromBoundary;
-            const int toBoundary = abs(config::CELL_LENGTH_MM / 2 - fromBoundary);
+            int fromBoundary = abs((measured - targetCanon) % geom::cellLengthMm());
+            if (fromBoundary > geom::cellLengthMm() / 2) fromBoundary = geom::cellLengthMm() - fromBoundary;
+            const int toBoundary = abs(geom::cellLengthMm() / 2 - fromBoundary);
             const int err = measured - nearestCanon;
             FWD_TRACE("TRACE recentreDecide t=%u n=%d meas=%d canon=%d err=%d steps=%d moved=%d rev=%d\n",
                       (unsigned)(nowMs - startTimeMs_), recentreSampleN_, measured, nearestCanon, err,
@@ -1184,7 +1185,7 @@ PrimitiveStatus PrimitiveController::updateRecentre(IMotor &motor, IRange &range
             // On-time from the WORST-CASE creep speed: the heading-hold correction is clamped
             // during the creep (below), so the floor-lifted mean PWM cannot outrun this model,
             // and the physical move stays inside its commanded distance (hard cap).
-            const float speedScale = static_cast<float>(config::CELL_MS) / static_cast<float>(cellMs_);
+            const float speedScale = static_cast<float>(geom::cellMs()) / static_cast<float>(cellMs_);
             const float modeledSpeedMmS = config::FWD_CREEP_SPEED_MM_S * speedScale * config::RECENTER_SPEED_MODEL_FACTOR;
             int moving = intended > config::FWD_ALIGN_COAST_MM ? intended - config::FWD_ALIGN_COAST_MM : 0;
             recentreMoveMs_ = config::FWD_ALIGN_LAG_MS + static_cast<uint32_t>((moving * 1000.0f) / modeledSpeedMmS);
@@ -1327,12 +1328,12 @@ PrimitiveStatus PrimitiveController::update(IMotor &motor,
                         (!fValid && (nowMs - turnSettleStartMs_) >= config::TURN_GATE_INVALID_PERSIST_MS);
                     if (fValid && fMm > config::RECENTER_MIN_FRONT_MM &&
                         fMm <= config::RECENTER_MAX_FRONT_MM) {
-                        const int targetCanon = config::FWD_ALIGN_TARGET_MM;  // = FRONT_STOP - sonar bias
+                        const int targetCanon = geom::fwdAlignTargetMm();  // = FRONT_STOP - sonar bias
                         // Canonical centred readings are targetCanon + k*CELL_LENGTH (wall k cells ahead).
                         int nearestCanon = targetCanon;
                         int bestDist = abs(fMm - targetCanon);
                         for (int k = 1; k <= 2; ++k) {
-                            int cand = targetCanon + k * config::CELL_LENGTH_MM;
+                            int cand = targetCanon + k * geom::cellLengthMm();
                             int d = abs(fMm - cand);
                             if (d < bestDist) { bestDist = d; nearestCanon = cand; }
                         }
@@ -1340,9 +1341,9 @@ PrimitiveStatus PrimitiveController::update(IMotor &motor,
                         // Distance from the lattice of canonical positions, folded to [0, half cell]:
                         // near halfCell the robot straddles a cell boundary and the correct
                         // canonical is not decidable from the front alone: skip (design condition).
-                        int fromBoundary = abs((fMm - targetCanon) % config::CELL_LENGTH_MM);
-                        if (fromBoundary > config::CELL_LENGTH_MM / 2) fromBoundary = config::CELL_LENGTH_MM - fromBoundary;
-                        const int toBoundary = abs(config::CELL_LENGTH_MM / 2 - fromBoundary);
+                        int fromBoundary = abs((fMm - targetCanon) % geom::cellLengthMm());
+                        if (fromBoundary > geom::cellLengthMm() / 2) fromBoundary = geom::cellLengthMm() - fromBoundary;
+                        const int toBoundary = abs(geom::cellLengthMm() / 2 - fromBoundary);
                         if (abs(err) <= config::RECENTER_TOL_MM ||
                             toBoundary < config::RECENTER_AMBIGUOUS_BAND_MM ||
                             abs(err) > config::RECENTER_MAX_MOVE_MM ||
@@ -1385,7 +1386,7 @@ PrimitiveStatus PrimitiveController::update(IMotor &motor,
                             deadlineMs_ = nowMs + config::RECENTER_MAX_MS + config::TURN_TIMEOUT_MARGIN_MS;
                             recentreActive_ = true;
                             recentrePhase_ = 2; // directly execute reverse creep probe
-                            recentreTargetMm_ = config::FWD_ALIGN_TARGET_MM;
+                            recentreTargetMm_ = geom::fwdAlignTargetMm();
                             recentreDir_ = -1; // reverse
                             int intended = config::FWD_ALIGN_BACKOFF_MM; // 40 mm
                             if (intended > config::FWD_ALIGN_MAX_BACK_MM) intended = config::FWD_ALIGN_MAX_BACK_MM;
@@ -1394,7 +1395,7 @@ PrimitiveStatus PrimitiveController::update(IMotor &motor,
                             recentreMovedMm_ = static_cast<int16_t>(intended);
                             recentreMovedRevMm_ = static_cast<int16_t>(intended);
                             recentreSteps_ = 1;
-                            const float speedScale = static_cast<float>(config::CELL_MS) / static_cast<float>(cellMs_);
+                            const float speedScale = static_cast<float>(geom::cellMs()) / static_cast<float>(cellMs_);
                             const float modeledSpeedMmS = config::FWD_CREEP_SPEED_MM_S * speedScale * config::RECENTER_SPEED_MODEL_FACTOR;
                             int moving = intended > config::FWD_ALIGN_COAST_MM ? intended - config::FWD_ALIGN_COAST_MM : 0;
                             recentreMoveMs_ = config::FWD_ALIGN_LAG_MS + static_cast<uint32_t>((moving * 1000.0f) / modeledSpeedMmS);

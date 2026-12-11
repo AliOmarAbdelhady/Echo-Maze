@@ -1,4 +1,5 @@
 #include "esp32_sonar.h"
+#include "core/sonar_calibration.h"
 #include <algorithm>
 #include <driver/gpio.h>
 #include <esp_timer.h>
@@ -6,17 +7,39 @@
 namespace echomaze {
 namespace esp32 {
 
-void SonarChannel::addSample(int16_t mm, bool isValid) {
+void SonarChannel::addSample(int16_t mm, bool isValid, bool useKalman) {
     if (isValid && mm >= 20 && mm <= 4000) {
-        samples[sampleIdx] = mm;
-        sampleIdx = (sampleIdx + 1) % 3;
-        if (sampleIdx == 0) filled = true;
-        filteredMm = computeMedian();
+        const bool reseed = !filled || missStreak >= RESEED_AFTER_MISSES;
+        if (reseed) {
+            // First echo, or first echo after a run of misses: the history is not this
+            // distance any more, so seed the whole median window with it (zero extra lag).
+            for (int i = 0; i < 3; ++i) samples[i] = mm;
+            sampleIdx = 0;
+            filled = true;
+        } else {
+            samples[sampleIdx] = mm;
+            sampleIdx = (sampleIdx + 1) % 3;
+        }
+        missStreak = 0;
+        const int16_t medianMm = computeMedian();
+        if (useKalman) {
+            if (reseed) kalman.reset(static_cast<float>(medianMm));
+            else kalman.update(static_cast<float>(medianMm));
+            filteredMm = static_cast<int16_t>(std::lround(kalman.estimateMm()));
+        } else {
+            // FWD_CELL safety/control reads retain the old median latency. Keep
+            // the estimator synchronised so returning to static mode cannot
+            // mix a pre-motion estimate into the next wall observation.
+            kalman.reset(static_cast<float>(medianMm));
+            filteredMm = medianMm;
+        }
         valid = true;
         sampleGen++;
         sampleTimestampMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
     } else {
         // Retain the last good distance value but mark the current sample invalid.
+        if (missStreak < 255) missStreak++;
+        kalman.predictMissing();
         valid = false;
     }
 }
@@ -36,7 +59,7 @@ Esp32Sonar::Esp32Sonar()
     : nextSensor_(0), activeSensor_(-1), triggerUs_(0), nextTriggerUs_(0) {}
 
 void Esp32Sonar::begin() {
-    front_.init(PIN_SONAR_FRONT_TRIG, PIN_SONAR_FRONT_ECHO);
+    front_.init(PIN_SONAR_FRONT_TRIG, PIN_SONAR_FRONT_ECHO, config::SONAR_KALMAN_FRONT_R_MM2);
     left_.init(PIN_SONAR_LEFT_TRIG, PIN_SONAR_LEFT_ECHO);
     right_.init(PIN_SONAR_RIGHT_TRIG, PIN_SONAR_RIGHT_ECHO);
 
@@ -112,26 +135,38 @@ void Esp32Sonar::stepSequential() {
         SonarChannel *channel = activeSensor_ == 0 ? &front_ :
                                 activeSensor_ == 1 ? &left_ : &right_;
         if (state == CAPTURE_COMPLETE) {
-            const int16_t distanceMm = static_cast<int16_t>((pulseWidthUs * 10) / 58);
-            channel->addSample(distanceMm, distanceMm >= 20 && distanceMm <= 4000);
+            const int16_t rawMm = static_cast<int16_t>((pulseWidthUs * 10) / 58);
+            const bool validEcho = rawMm >= 20 && rawMm <= 4000;
+            static constexpr core::SonarCalibration kCalibration[3] = {
+                {config::SONAR_FRONT_SCALE, config::SONAR_FRONT_OFFSET_MM},
+                {config::SONAR_LEFT_SCALE, config::SONAR_LEFT_OFFSET_MM},
+                {config::SONAR_RIGHT_SCALE, config::SONAR_RIGHT_OFFSET_MM},
+            };
+            const int16_t distanceMm = validEcho
+                ? core::calibrateSonarMm(rawMm, kCalibration[activeSensor_])
+                : rawMm;
+            const bool frontMotion = activeSensor_ == 0 && (frontPriority_ || frontOnly_);
+            channel->addSample(distanceMm, validEcho,
+                               config::SONAR_KALMAN_ENABLE && !frontMotion);
             portENTER_CRITICAL(&capture.mux);
             capture.state = CAPTURE_IDLE;
             portEXIT_CRITICAL(&capture.mux);
             activeSensor_ = -1;
-            nextTriggerUs_ = nowUs + REVERBERATION_GAP_US;
+            nextTriggerUs_ = triggerUs_ + MIN_TRIGGER_INTERVAL_US;
         } else if (nowUs - triggerUs_ >= ECHO_TIMEOUT_US) {
             channel->addSample(-1, false);
             portENTER_CRITICAL(&capture.mux);
             capture.state = CAPTURE_IDLE;
             portEXIT_CRITICAL(&capture.mux);
             activeSensor_ = -1;
-            nextTriggerUs_ = nowUs + REVERBERATION_GAP_US;
+            nextTriggerUs_ = triggerUs_ + MIN_TRIGGER_INTERVAL_US;
         }
     }
 
     if (activeSensor_ < 0 && nowUs >= nextTriggerUs_) {
-        // Normal pattern F L R (front every 3 slots); while a forward move runs, F L F R
-        // (front every 2 slots, worst case 2 x (25 ms timeout + 30 ms gap + control-tick rounding) = 120 ms).
+        // Normal pattern F L R (front every 3 slots); while a forward move runs, F L F R.
+        // Every array trigger is at least 60 ms after the preceding trigger, so front is
+        // refreshed every 120 ms in priority mode and every 180 ms normally.
         static constexpr uint8_t kNormal[3] = {0, 1, 2};
         static constexpr uint8_t kFrontPriority[4] = {0, 1, 0, 2};
         static constexpr uint8_t kFrontOnly[1] = {0};

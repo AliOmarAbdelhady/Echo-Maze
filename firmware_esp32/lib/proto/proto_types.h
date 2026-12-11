@@ -8,7 +8,7 @@ namespace echomaze {
 namespace proto {
 
 constexpr uint8_t PROTOCOL_VERSION = 2;
-constexpr uint8_t PROTOCOL_MINOR_VERSION = 2;
+constexpr uint8_t PROTOCOL_MINOR_VERSION = 4;   // v2.3: SET_GEOMETRY (0x10) + GEOMETRY; v2.4: CMD_HORN (0x11) + HORN
 constexpr uint8_t DELIMITER_BYTE = 0x00;
 constexpr uint16_t DEFAULT_TCP_PORT = 5000;
 constexpr uint32_t WATCHDOG_TIMEOUT_MS = 350;
@@ -28,7 +28,9 @@ enum class MsgId : uint8_t {
     TELEMETRY = 0x0C,
     CELL_OBS = 0x0D,
     LOG = 0x0E,
-    ERROR = 0x0F
+    ERROR = 0x0F,
+    SET_GEOMETRY = 0x10,  // v2.3: owner maze cell geometry (inner + pitch, mm)
+    CMD_HORN = 0x11       // v2.4: hold-to-sound horn (buzzer) with a lease TTL
 };
 
 enum class Capability : uint32_t {
@@ -39,7 +41,9 @@ enum class Capability : uint32_t {
     IMU         = 1u << 3, // 0x0008
     BATTERY_MON = 1u << 4, // 0x0010
     PRIMITIVES  = 1u << 5, // 0x0020
-    SPEED_PID   = 1u << 6  // 0x0040
+    SPEED_PID   = 1u << 6, // 0x0040
+    GEOMETRY    = 1u << 7, // 0x0080: accepts SET_GEOMETRY (v2.3)
+    HORN        = 1u << 8  // 0x0100: horn buzzer fitted, accepts CMD_HORN (v2.4)
 };
 
 enum class DriveMode : uint8_t {

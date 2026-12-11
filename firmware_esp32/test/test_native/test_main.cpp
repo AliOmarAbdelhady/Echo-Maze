@@ -3,9 +3,11 @@
 #include <cmath>
 #include "test_vectors.h"
 #include "proto/codec.h"
+#include "core/ssid_match.h"
 #include "proto/messages.h"
 #include "core/state_machine.h"
 #include "core/battery_monitor.h"
+#include "core/sonar_calibration.h"
 #include "core/watchdog.h"
 #include "core/primitive_controller.h"
 #include "core/wall_classifier.h"
@@ -20,6 +22,28 @@
 using namespace echomaze;
 
 void test_sonar_edge_width_and_nonblocking_three_timeout_timing();
+void test_sonar_channel_has_no_fake_boot_value_and_reseeds_after_misses();
+void test_sonar_front_motion_bypasses_kalman_without_extra_stop_lag();
+void test_sonar_calibration_identity_and_per_channel_models();
+void test_sonar_calibration_rounds_and_saturates();
+void test_range_kalman_converges_and_reduces_constant_noise();
+void test_range_kalman_dropout_grows_covariance_without_fabricating_echo();
+void test_range_kalman_rejects_short_spike();
+void test_range_kalman_reinitializes_on_confirmed_scene_step();
+void test_gyro_zaru_recovers_wrong_boot_bias_while_disarmed();
+void test_zaru_gate_disarmed_is_stationary();
+void test_zaru_gate_armed_idle_becomes_stationary_after_settle();
+void test_zaru_gate_motion_restarts_the_settle();
+void test_zaru_gate_survives_millis_wrap();
+void test_gyro_scale_default_is_the_datasheet_conversion();
+void test_gyro_scale_correction_from_a_measured_rotation();
+void test_gyro_scale_correction_guards_a_zero_measurement();
+void test_gyro_dt_uses_the_measured_gap_so_late_cycles_keep_their_rotation();
+void test_gyro_dt_first_read_zero_gap_and_long_stall();
+void test_gyro_full_scale_has_headroom_for_a_pivot_and_clipping_is_detected();
+void test_gyro_rate_word_saturates_instead_of_wrapping();
+void test_gyro_zaru_rejects_a_handled_car();
+void test_gyro_zaru_never_learns_while_motors_may_run();
 
 // ----------------------------------------------------------------------------
 // Mock Hardware Abstraction Layer
@@ -171,7 +195,7 @@ static void feedHeartbeat(core::StateMachine &sm, uint32_t nowMs) {
  * Requirement: Codec reproduces protocol/vectors.json byte-for-byte for ALL 22 vectors.
  */
 void test_codec_reproduces_golden_vectors() {
-    TEST_ASSERT_EQUAL_UINT32(26, NUM_GOLDEN_VECTORS);
+    TEST_ASSERT_EQUAL_UINT32(29, NUM_GOLDEN_VECTORS);
 
     for (size_t i = 0; i < NUM_GOLDEN_VECTORS; ++i) {
         const GoldenVector &v = GOLDEN_VECTORS[i];
@@ -407,7 +431,7 @@ void test_hello_ack_advertises_no_encoders() {
     TEST_ASSERT_TRUE(hasOut);
     proto::HelloAckMsg ack;
     TEST_ASSERT_TRUE(ack.unpack(outFrame.payload, outFrame.payload_len));
-    TEST_ASSERT_EQUAL_UINT32(0x007E, ack.capabilities);
+    TEST_ASSERT_EQUAL_UINT32(0x00FE, ack.capabilities);   // no ENCODERS bit; GEOMETRY (0x80) since v2.3
     TEST_ASSERT_EQUAL_UINT8(proto::PROTOCOL_MINOR_VERSION, ack.fw_version_minor);
 }
 
@@ -2025,6 +2049,33 @@ void test_cell_obs_marks_dead_side_unknown_and_ignores_invalid_readings() {
     r2.sigma = 0.0f; r2.dropout = 0.75f;
     o = runObsWithNoise(r2, got);
     TEST_ASSERT_TRUE(got);
+}
+
+void test_direct_wall_classifier_marks_no_echo_unknown_never_open() {
+    MockRange range;
+    range.frontRangeMm = 0; range.frontValid = false;
+    range.leftRangeMm = -1; range.leftValid = false;
+    range.rightRangeMm = 0; range.rightValid = false;
+    core::WallClassifier cls;
+
+    proto::CellObsMsg o = cls.classify(range, 2, 3, 1);
+    TEST_ASSERT_EQUAL_HEX8(
+        core::WallClassifier::UNKNOWN_LEFT |
+        core::WallClassifier::UNKNOWN_FRONT |
+        core::WallClassifier::UNKNOWN_RIGHT,
+        o.walls);
+    TEST_ASSERT_EQUAL_UINT8(0, o.confidence_left);
+    TEST_ASSERT_EQUAL_UINT8(0, o.confidence_front);
+    TEST_ASSERT_EQUAL_UINT8(0, o.confidence_right);
+
+    // A real echo beyond the wall threshold is OPEN, while a simultaneous
+    // dropout on another channel remains UNKNOWN rather than OPEN.
+    range.leftRangeMm = 400; range.leftValid = true;
+    range.frontRangeMm = 400; range.frontValid = true;
+    o = cls.classify(range, 2, 3, 1);
+    TEST_ASSERT_FALSE(o.walls & core::WallClassifier::UNKNOWN_LEFT);
+    TEST_ASSERT_FALSE(o.walls & core::WallClassifier::UNKNOWN_FRONT);
+    TEST_ASSERT_TRUE(o.walls & core::WallClassifier::UNKNOWN_RIGHT);
 }
 
 void test_wall_observation_majority_vote_resists_outliers() {
@@ -4556,10 +4607,234 @@ void test_fault_then_rearm_then_cmd_wheels_recovers_on_the_first_fresh_front_sam
     TEST_ASSERT_EQUAL_UINT8(0, sm.manualBlockReason());
 }
 
+// ---- v2.3 runtime cell geometry (owner-configured maze, core/cell_geometry.h) ----
+#include "core/cell_geometry.h"
+
+void test_geometry_defaults_match_the_reference_maze() {
+    core::geom::reset();
+    TEST_ASSERT_EQUAL_INT16(config::CELL_LENGTH_MM, core::geom::cellLengthMm());
+    TEST_ASSERT_EQUAL_INT16(config::FRONT_STOP_MM, core::geom::frontStopMm());
+    TEST_ASSERT_EQUAL_INT16(config::FWD_ALIGN_TARGET_MM, core::geom::fwdAlignTargetMm());
+    TEST_ASSERT_EQUAL_INT16(config::SIDE_CENTER_TARGET_MM, core::geom::sideCenterTargetMm());
+    TEST_ASSERT_EQUAL_UINT32(config::CELL_MS, core::geom::cellMs());
+}
+
+void test_geometry_follows_the_owner_cell_size_and_rejects_impossible_cells() {
+    core::geom::reset();
+    TEST_ASSERT_TRUE(core::geom::set(450, 465));
+    TEST_ASSERT_EQUAL_INT16(465, core::geom::cellLengthMm());
+    TEST_ASSERT_EQUAL_INT16(config::FRONT_STOP_MM + 50, core::geom::frontStopMm());     // 50 mm more gap ahead
+    TEST_ASSERT_EQUAL_INT16(150, core::geom::sideCenterTargetMm());                       // (450 - 150) / 2
+    TEST_ASSERT_UINT32_WITHIN(1, (465u * 1000u) / config::CRUISE_SPEED_MM_S, core::geom::cellMs());
+    TEST_ASSERT_FALSE(core::geom::set(290, 305));     // the car cannot pivot in 290 mm
+    TEST_ASSERT_FALSE(core::geom::set(350, 350));     // no wall
+    TEST_ASSERT_FALSE(core::geom::set(700, 715));
+    TEST_ASSERT_EQUAL_INT16(465, core::geom::cellLengthMm());   // unchanged by a refused value
+    core::geom::reset();
+}
+
+static bool sendSetGeometry(core::StateMachine &sm, uint32_t nowMs, uint16_t inner, uint16_t pitch, proto::Frame &out) {
+    proto::Frame in;
+    in.msg_id = static_cast<uint8_t>(proto::MsgId::SET_GEOMETRY);
+    in.seq = 7;
+    proto::SetGeometryMsg g;
+    g.inner_mm = inner;
+    g.pitch_mm = pitch;
+    in.payload_len = g.pack(in.payload, sizeof(in.payload));
+    bool hasOut = false;
+    const bool ok = sm.handleFrame(in, nowMs, out, hasOut);
+    if (!hasOut) out.msg_id = 0;
+    return ok;
+}
+
+void test_set_geometry_frame_applies_and_moves_the_wall_thresholds() {
+    MockClock clock; MockMotor motor; MockRange range; MockImu imu; MockBattery battery;
+    core::geom::reset();
+    core::StateMachine sm(motor, range, imu, battery, clock);
+    sm.begin(clock.millis());
+    proto::Frame out;
+    TEST_ASSERT_TRUE(sendSetGeometry(sm, clock.millis(), 450, 465, out));
+    TEST_ASSERT_EQUAL_INT16(465, core::geom::cellLengthMm());
+    TEST_ASSERT_EQUAL_INT16(core::WallClassifier::SIDE_WALL_THRESHOLD_MM + 50, sm.getWallClassifier().sideThresholdMm());
+    TEST_ASSERT_FALSE(sendSetGeometry(sm, clock.millis(), 200, 215, out));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(proto::MsgId::ERROR), out.msg_id);
+    proto::ErrorMsg err;
+    TEST_ASSERT_TRUE(err.unpack(out.payload, out.payload_len));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(proto::ErrorCode::INVALID_PARAM), err.error_code);
+    TEST_ASSERT_EQUAL_INT16(465, core::geom::cellLengthMm());
+    core::geom::reset();
+}
+
+void test_hello_ack_advertises_geometry_capability() {
+    MockClock clock; MockMotor motor; MockRange range; MockImu imu; MockBattery battery;
+    core::StateMachine sm(motor, range, imu, battery, clock);
+    sm.begin(clock.millis());
+    proto::Frame in, out;
+    in.msg_id = static_cast<uint8_t>(proto::MsgId::HELLO);
+    in.seq = 1;
+    proto::HelloMsg hello;
+    in.payload_len = hello.pack(in.payload, sizeof(in.payload));
+    bool hasOut = false;
+    sm.handleFrame(in, clock.millis(), out, hasOut);
+    TEST_ASSERT_TRUE(hasOut);
+    proto::HelloAckMsg ack;
+    TEST_ASSERT_TRUE(ack.unpack(out.payload, out.payload_len));
+    TEST_ASSERT_EQUAL_UINT8(proto::PROTOCOL_MINOR_VERSION, ack.fw_version_minor);
+    TEST_ASSERT_TRUE((ack.capabilities & static_cast<uint32_t>(proto::Capability::GEOMETRY)) != 0);
+}
+
+// ---- v2.4 horn (CMD_HORN, core/horn.h) ----
+class MockBuzzer : public core::IBuzzer {
+public:
+    bool on = false;
+    int writes = 0;
+    void setOn(bool v) override { on = v; ++writes; }
+};
+
+static bool sendHorn(core::StateMachine &sm, uint32_t nowMs, uint8_t on, uint16_t ttlMs, proto::Frame &out) {
+    proto::Frame in;
+    in.msg_id = static_cast<uint8_t>(proto::MsgId::CMD_HORN);
+    in.seq = 9;
+    proto::CmdHornMsg h;
+    h.on = on;
+    h.ttl_ms = ttlMs;
+    in.payload_len = h.pack(in.payload, sizeof(in.payload));
+    bool hasOut = false;
+    const bool ok = sm.handleFrame(in, nowMs, out, hasOut);
+    if (!hasOut) out.msg_id = 0;
+    return ok;
+}
+
+static uint32_t helloCaps(core::StateMachine &sm, uint32_t nowMs) {
+    proto::Frame in, out;
+    in.msg_id = static_cast<uint8_t>(proto::MsgId::HELLO);
+    proto::HelloMsg hello;
+    in.payload_len = hello.pack(in.payload, sizeof(in.payload));
+    bool hasOut = false;
+    sm.handleFrame(in, nowMs, out, hasOut);
+    proto::HelloAckMsg ack;
+    ack.unpack(out.payload, out.payload_len);
+    return ack.capabilities;
+}
+
+void test_horn_sounds_while_held_and_stops_on_release() {
+    MockClock clock; MockMotor motor; MockRange range; MockImu imu; MockBattery battery; MockBuzzer buzzer;
+    core::StateMachine sm(motor, range, imu, battery, clock);
+    sm.attachBuzzer(&buzzer);
+    sm.begin(clock.millis());
+    proto::Frame out;
+    // DISARMED: the horn still works (it is not motion) and never moves the wheels.
+    TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 1, 400, out));
+    TEST_ASSERT_TRUE(buzzer.on);
+    TEST_ASSERT_EQUAL_INT16(0, motor.pwmL);
+    // Held: each repeat (every 150 ms) extends the lease past the first deadline.
+    for (int i = 0; i < 6; ++i) {
+        clock.advance(150);
+        sm.tick(clock.millis());
+        TEST_ASSERT_TRUE(buzzer.on);
+        TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 1, 400, out));
+    }
+    // Released: off at once.
+    TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 0, 0, out));
+    TEST_ASSERT_FALSE(buzzer.on);
+    TEST_ASSERT_FALSE(sm.getHorn().isOn());
+    // on=1 with ttl 0 is also off.
+    TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 1, 0, out));
+    TEST_ASSERT_FALSE(buzzer.on);
+}
+
+void test_horn_lease_expires_when_release_is_lost() {
+    MockClock clock; MockMotor motor; MockRange range; MockImu imu; MockBattery battery; MockBuzzer buzzer;
+    core::StateMachine sm(motor, range, imu, battery, clock);
+    sm.attachBuzzer(&buzzer);
+    sm.begin(clock.millis());
+    proto::Frame out;
+    TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 1, 400, out));
+    clock.advance(390); sm.tick(clock.millis());
+    TEST_ASSERT_TRUE(buzzer.on);
+    clock.advance(10); sm.tick(clock.millis());
+    TEST_ASSERT_FALSE(buzzer.on);
+    // A huge TTL is clamped to HORN_MAX_TTL_MS.
+    TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 1, 60000, out));
+    clock.advance(config::HORN_MAX_TTL_MS); sm.tick(clock.millis());
+    TEST_ASSERT_FALSE(buzzer.on);
+}
+
+void test_horn_stops_on_link_loss_and_in_faulted_tick() {
+    MockClock clock; MockMotor motor; MockRange range; MockImu imu; MockBattery battery; MockBuzzer buzzer;
+    core::StateMachine sm(motor, range, imu, battery, clock);
+    sm.attachBuzzer(&buzzer);
+    sm.begin(clock.millis());
+    proto::Frame out;
+    TEST_ASSERT_TRUE(sm.arm(clock.millis()));
+    TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 1, 1000, out));
+    TEST_ASSERT_TRUE(buzzer.on);
+    sm.notifyLinkDown(clock.millis());
+    TEST_ASSERT_FALSE(buzzer.on);
+    // A watchdog trip (early return in tick) must not keep the horn sounding past its lease either.
+    sm.begin(clock.millis());
+    TEST_ASSERT_TRUE(sm.arm(clock.millis()));
+    TEST_ASSERT_TRUE(sendHorn(sm, clock.millis(), 1, 400, out));
+    clock.advance(250); sm.tick(clock.millis());   // watchdog (200 ms) trips -> FAULT_LINK
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(core::State::FAULT_LINK), static_cast<uint8_t>(sm.getState()));
+    clock.advance(200); sm.tick(clock.millis());
+    TEST_ASSERT_FALSE(buzzer.on);
+}
+
+void test_horn_capability_and_unsupported_without_buzzer() {
+    MockClock clock; MockMotor motor; MockRange range; MockImu imu; MockBattery battery; MockBuzzer buzzer;
+    core::StateMachine bare(motor, range, imu, battery, clock);
+    bare.begin(clock.millis());
+    TEST_ASSERT_EQUAL_UINT32(0, helloCaps(bare, clock.millis()) & static_cast<uint32_t>(proto::Capability::HORN));
+    proto::Frame out;
+    TEST_ASSERT_FALSE(sendHorn(bare, clock.millis(), 1, 400, out));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(proto::MsgId::ERROR), out.msg_id);
+    proto::ErrorMsg err;
+    TEST_ASSERT_TRUE(err.unpack(out.payload, out.payload_len));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(proto::ErrorCode::UNSUPPORTED), err.error_code);
+
+    core::StateMachine sm(motor, range, imu, battery, clock);
+    sm.attachBuzzer(&buzzer);
+    sm.begin(clock.millis());
+    TEST_ASSERT_EQUAL_UINT32(0x01FE, helloCaps(sm, clock.millis()));   // 0x00FE + HORN (0x100)
+    // Malformed payload -> INVALID_PARAM, horn untouched.
+    proto::Frame in;
+    in.msg_id = static_cast<uint8_t>(proto::MsgId::CMD_HORN);
+    in.payload_len = 2;
+    bool hasOut = false;
+    TEST_ASSERT_FALSE(sm.handleFrame(in, clock.millis(), out, hasOut));
+    TEST_ASSERT_TRUE(hasOut);
+    TEST_ASSERT_TRUE(err.unpack(out.payload, out.payload_len));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(proto::ErrorCode::INVALID_PARAM), err.error_code);
+    TEST_ASSERT_FALSE(buzzer.on);
+}
+
+
+// Owner 2026-12-09: the car joins "Youssef's iPhone" typed with ' while the iPhone broadcasts U+2019.
+static void test_ssid_match_ignores_apostrophe_style_and_case(void) {
+    TEST_ASSERT_TRUE(echomaze::core::ssidMatches("Youssef's iPhone", "Youssef\xE2\x80\x99s iPhone"));
+    TEST_ASSERT_TRUE(echomaze::core::ssidMatches("Youssef\xE2\x80\x99s iPhone", "Youssef's iPhone"));
+    TEST_ASSERT_TRUE(echomaze::core::ssidMatches("youssef's iphone", "Youssef\xE2\x80\x98s iPhone"));
+    TEST_ASSERT_TRUE(echomaze::core::ssidMatches("Omar_saleh", "Omar_saleh"));
+    TEST_ASSERT_FALSE(echomaze::core::ssidMatches("Youssef's iPhone", "Youssefs iPhone"));
+    TEST_ASSERT_FALSE(echomaze::core::ssidMatches("Youssef's iPhone", "Youssef's iPhone 2"));
+    TEST_ASSERT_FALSE(echomaze::core::ssidMatches("Omar_saleh", "Omar_saleh_5G"));
+    TEST_ASSERT_FALSE(echomaze::core::ssidMatches("", ""));
+    TEST_ASSERT_FALSE(echomaze::core::ssidMatches(nullptr, "x"));
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
 
     RUN_TEST(test_codec_reproduces_golden_vectors);
+    RUN_TEST(test_geometry_defaults_match_the_reference_maze);
+    RUN_TEST(test_geometry_follows_the_owner_cell_size_and_rejects_impossible_cells);
+    RUN_TEST(test_set_geometry_frame_applies_and_moves_the_wall_thresholds);
+    RUN_TEST(test_hello_ack_advertises_geometry_capability);
+    RUN_TEST(test_horn_sounds_while_held_and_stops_on_release);
+    RUN_TEST(test_horn_lease_expires_when_release_is_lost);
+    RUN_TEST(test_horn_stops_on_link_loss_and_in_faulted_tick);
+    RUN_TEST(test_horn_capability_and_unsupported_without_buzzer);
     RUN_TEST(test_watchdog_trips_at_350ms);
     RUN_TEST(test_heartbeat_only_feeds_watchdog_for_ten_seconds);
     RUN_TEST(test_cannot_move_while_disarmed);
@@ -4573,6 +4848,28 @@ int main(int argc, char **argv) {
     RUN_TEST(test_fwd_cell_stops_at_front_wall);
     RUN_TEST(test_link_drop_mid_primitive_and_recovery);
     RUN_TEST(test_sonar_edge_width_and_nonblocking_three_timeout_timing);
+    RUN_TEST(test_sonar_channel_has_no_fake_boot_value_and_reseeds_after_misses);
+    RUN_TEST(test_sonar_front_motion_bypasses_kalman_without_extra_stop_lag);
+    RUN_TEST(test_sonar_calibration_identity_and_per_channel_models);
+    RUN_TEST(test_sonar_calibration_rounds_and_saturates);
+    RUN_TEST(test_range_kalman_converges_and_reduces_constant_noise);
+    RUN_TEST(test_range_kalman_dropout_grows_covariance_without_fabricating_echo);
+    RUN_TEST(test_range_kalman_rejects_short_spike);
+    RUN_TEST(test_range_kalman_reinitializes_on_confirmed_scene_step);
+    RUN_TEST(test_gyro_zaru_recovers_wrong_boot_bias_while_disarmed);
+    RUN_TEST(test_zaru_gate_disarmed_is_stationary);
+    RUN_TEST(test_zaru_gate_armed_idle_becomes_stationary_after_settle);
+    RUN_TEST(test_zaru_gate_motion_restarts_the_settle);
+    RUN_TEST(test_zaru_gate_survives_millis_wrap);
+    RUN_TEST(test_gyro_scale_default_is_the_datasheet_conversion);
+    RUN_TEST(test_gyro_scale_correction_from_a_measured_rotation);
+    RUN_TEST(test_gyro_scale_correction_guards_a_zero_measurement);
+    RUN_TEST(test_gyro_dt_uses_the_measured_gap_so_late_cycles_keep_their_rotation);
+    RUN_TEST(test_gyro_dt_first_read_zero_gap_and_long_stall);
+    RUN_TEST(test_gyro_full_scale_has_headroom_for_a_pivot_and_clipping_is_detected);
+    RUN_TEST(test_gyro_rate_word_saturates_instead_of_wrapping);
+    RUN_TEST(test_gyro_zaru_rejects_a_handled_car);
+    RUN_TEST(test_gyro_zaru_never_learns_while_motors_may_run);
     RUN_TEST(test_turn_pwm_floor_applies_outside_band_even_at_zero_rate_command);
     RUN_TEST(test_turn_stall_boost_steps_up_bounded_then_times_out_as_failure);
     RUN_TEST(test_turn_stall_boost_recovers_a_stiff_plant);
@@ -4602,6 +4899,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_lateral_pd_malformed_side_readings_stay_bounded);
     RUN_TEST(test_cell_obs_survives_noise_20mm_and_25pct_dropout);
     RUN_TEST(test_cell_obs_marks_dead_side_unknown_and_ignores_invalid_readings);
+    RUN_TEST(test_direct_wall_classifier_marks_no_echo_unknown_never_open);
     RUN_TEST(test_wall_observation_majority_vote_resists_outliers);
     RUN_TEST(test_flat_grazed_reading_with_noise_never_gates_or_fails);
     RUN_TEST(test_link_loss_mid_fwd_cell_cuts_motors_with_link_lost);
@@ -4667,6 +4965,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_fault_then_rearm_then_cmd_wheels_recovers_on_the_first_fresh_front_sample);
     RUN_TEST(test_sim_range_generation_advances_only_when_the_wire_generation_changes);
     RUN_TEST(test_sim_socket_parses_24_byte_sensor_datagram_and_sends_5_byte_motor_datagram);
+    RUN_TEST(test_ssid_match_ignores_apostrophe_style_and_case);
 
     return UNITY_END();
 }
