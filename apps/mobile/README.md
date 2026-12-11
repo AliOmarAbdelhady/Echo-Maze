@@ -6,14 +6,17 @@ Expo app (**Expo SDK 58**, React Native 0.88, React 19.3) that drives the robot 
 ```sh
 pnpm install                          # from the repo root
 pnpm --filter @rc-car/mobile typecheck
-pnpm --filter @rc-car/mobile test     # jest-expo, 16 suites / 217 tests
+pnpm --filter @rc-car/mobile test     # jest-expo, 16 suites / 238 tests
 ```
 
 ## Running on a phone
 
 The phone and the laptop must be on the same Wi-Fi. The gateway must listen on all interfaces with port 8080
-reachable from the LAN (see `docs/MAC-SETUP.md`). In the app, type the laptop's LAN IP (for example
-`192.168.1.23`) in the gateway host field. `:8080` is added for you, and the value is saved on the phone.
+reachable from the LAN (see `docs/MAC-SETUP.md`). The gateway runs on the **laptop**, not on the car
+(`echomaze.local` is the car's name). When the saved host does not answer, the app finds the laptop on the Wi-Fi by
+itself (`src/logic/discovery.ts`, the badge shows SEARCHING...) and saves it. You can still type the laptop's LAN IP
+(for example `192.168.1.23`) in the gateway host field; `:8080` is added for you. A DHCP reservation for the laptop in
+the router keeps the address fixed.
 
 ### Option 1 — Expo Go (fastest, no native build)
 

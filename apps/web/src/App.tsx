@@ -1,6 +1,5 @@
 import React, { Suspense, useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
-  Power,
   Layers,
   Battery,
   AlertOctagon,
@@ -9,11 +8,11 @@ import type { TelemetryData } from '@rc-car/shared-types';
 import { ArrowKeyController } from './keyboardDrive';
 import { getFriendlyStatus, type ScanProgress } from './statusMapping';
 import { fitMazeViewport } from './mazeViewport';
-import { GuidedStepper } from './components/GuidedStepper';
+import { GuidedStepper, type MazeForm } from './components/GuidedStepper';
 import { StatusBanner } from './components/StatusBanner';
-import { RecoverModal } from './components/RecoverModal';
 import { ModeCards } from './components/ModeCards';
 import { Dpad } from './components/Dpad';
+import { HornButton } from './components/HornButton';
 import { AssistantPanel } from './components/AssistantPanel';
 import { MapLegend } from './components/MapLegend';
 import { WhyFeed } from './components/WhyFeed';
@@ -33,6 +32,7 @@ import { AdvancedDrawer } from './components/AdvancedDrawer';
 import { useAnnouncer } from './useAnnouncer';
 import { useEchoSound } from './useEchoSound';
 import { useSentinel } from './useSentinel';
+import { isFriendlyScanParkingConflict, isScanParkingStage } from './interactionPolicy';
 import { announceEvents } from './announceEvents';
 import { downloadMapJson, downloadMapPng, mapExportPayload } from './mapExport';
 import { formatBattery, formatSonar, type TelemetryFreshness } from './telemetryFormat';
@@ -76,17 +76,6 @@ const EstopLabel: React.FC = () => {
     <span dir="ltr" style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.35 }}>
       <span>{t('header.estop')}</span>
       <span style={{ fontSize: 10, fontWeight: 700, paddingBottom: 2 }}>{t('header.estopGloss')}</span>
-    </span>
-  );
-};
-
-const ArmLabel: React.FC<{ armed: boolean }> = ({ armed }) => {
-  const { locale, t } = useI18n();
-  if (locale !== 'ar') return <>{armed ? t('header.disarmMotors') : t('header.armMotors')}</>;
-  return (
-    <span dir="ltr" style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1.35 }}>
-      <span>{armed ? t('header.disarmMotors') : t('header.armMotors')}</span>
-      <span style={{ fontSize: 10, fontWeight: 700, paddingBottom: 2 }}>{armed ? t('header.disarmMotorsGloss') : t('header.armMotorsGloss')}</span>
     </span>
   );
 };
@@ -214,6 +203,11 @@ export default function App() {
   const mapView = fitMazeViewport(mazeDims.rows, mazeDims.cols, mazeDims.cell);
   const [selectedCell, setSelectedCell] = useState<{ row: number; col: number } | null>(null);
   const [autonomyError, setAutonomyError] = useState<string>('');
+  const [pendingMode, setPendingMode] = useState<string | null>(null);
+  const [modeSwitchNotice, setModeSwitchNotice] = useState<string>('');
+  const pendingModeRef = useRef<string | null>(null);
+  const sawLinkFaultRef = useRef(false);
+  const [postLinkDisarm, setPostLinkDisarm] = useState(false);
 
   // 1. Place Robot state
   const [hasPlacedRobot, setHasPlacedRobot] = useState<boolean>(false);
@@ -222,9 +216,12 @@ export default function App() {
   const [placeHeading, setPlaceHeading] = useState<number>(0);
   const [placeMsg, setPlaceMsg] = useState<string>('');
   const [isPlacing, setIsPlacing] = useState<boolean>(false);
+  const [placePicked, setPlacePicked] = useState<boolean>(false);
 
-  // 2. Recover Modal state
-  const [isRecoverOpen, setIsRecoverOpen] = useState<boolean>(false);
+  // 2. Owner maze setup (rows, cols, cell inside size, wall) -> POST /api/maze/config -> brain + car
+  const [mazeForm, setMazeForm] = useState<MazeForm>({ rows: 8, cols: 8, innerMm: 350, wallMm: 15 });
+  const [mazeMsg, setMazeMsg] = useState<string>('');
+  const [isSavingMaze, setIsSavingMaze] = useState<boolean>(false);
 
   // 3. Driving keys state & Visited cells for map shading
   const [keysActive, setKeysActive] = useState<boolean>(false);
@@ -392,6 +389,8 @@ export default function App() {
   const viewRobotCell = historyLive ? livePose : recorded?.pose;
   // Rework 3 item 1: paint a robot marker only for a REAL pose (live frame or
   // a history recording) — never the offline (0,0) placeholder.
+  // The car is placed when the owner set it here or the brain restored/tracks a trusted pose.
+  const carPlaced = hasPlacedRobot || (poseEverSeen && poseKnown);
   const poseVisible = historyLive ? poseEverSeen : Boolean(recorded?.pose);
   useEffect(() => {
     const isScan = autonomy.mode === 'SCAN';
@@ -618,6 +617,13 @@ export default function App() {
           if (Date.now() < mockUntilRef.current) return;
           try {
             const data = JSON.parse(event.data);
+            const nextRobotState = String(data.state ?? 'DISARMED').toUpperCase();
+            if (nextRobotState === 'FAULT_LINK') sawLinkFaultRef.current = true;
+            if (sawLinkFaultRef.current && nextRobotState === 'DISARMED') setPostLinkDisarm(true);
+            if (nextRobotState === 'ARMED') {
+              sawLinkFaultRef.current = false;
+              setPostLinkDisarm(false);
+            }
             setTelemetryUpdatedAt(Date.now());
             setTelemetry({
               ms: data.ms ?? 0,
@@ -816,17 +822,30 @@ export default function App() {
     } else if (vx > 0 && manualBlockNotice) {
       setManualBlockNotice(null);
     }
-    fetch(`${gatewayBase}/ws/teleop`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        client_id: clientId.current,
-        seq: seqRef.current++,
-        vx,
-        wz,
-        ttl_ms: 300,
-      }),
-    }).catch(console.error);
+    try {
+      const res = await fetch(`${gatewayBase}/ws/teleop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: clientId.current,
+          seq: seqRef.current++,
+          vx,
+          wz,
+          ttl_ms: 300,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const detail = typeof data.detail === 'string' ? data.detail : '';
+        if (isFriendlyScanParkingConflict(res.status, detail)) {
+          showManualBlockNotice(t('dpad.scanParking'));
+          return;
+        }
+        setAutonomyError(detail || `Manual drive failed (${res.status}).`);
+      }
+    } catch {
+      setAutonomyError(t('dpad.gatewayUnavailable'));
+    }
   };
 
   // Keyboard driving hook
@@ -868,6 +887,34 @@ export default function App() {
     }
   }, [gatewayBase]);
 
+  // Horn (hold-to-sound). HornButton calls this with true at press and every 150 ms while held, false at
+  // release; the car's 400 ms lease silences it if a release is lost. Only the first error of a press is shown.
+  const hornErrorShownRef = useRef(false);
+  const handleHorn = useCallback(async (on: boolean) => {
+    try {
+      const res = await fetch(`${gatewayBase}/api/horn`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ on }),
+      });
+      if (res.ok) {
+        hornErrorShownRef.current = false;
+        return;
+      }
+      if (on && !hornErrorShownRef.current) {
+        hornErrorShownRef.current = true;
+        const data = await res.json().catch(() => ({}));
+        const detail = typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`;
+        setAutonomyError(t('horn.failed', { detail }));
+      }
+    } catch {
+      if (on && !hornErrorShownRef.current) {
+        hornErrorShownRef.current = true;
+        setAutonomyError(t('horn.failed', { detail: t('dpad.gatewayUnavailable') }));
+      }
+    }
+  }, [gatewayBase, t]);
+
   // Spacebar = E-STOP Global Handler
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -884,28 +931,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleEmergencyStop]);
 
-  // ARM / DISARM MOTORS Toggle
-  const handleArmToggle = async () => {
-    setAutonomyError('');
-    const endpoint = telemetry.state === 'ARMED' ? '/api/disarm' : '/api/arm';
-    try {
-      const res = await fetch(`${gatewayBase}${endpoint}`, { method: 'POST' });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setAutonomyError(typeof data.detail === 'string' ? data.detail : `${endpoint} failed (${res.status})`);
-      }
-    } catch (e) {
-      console.error(e);
-      setAutonomyError(`Cannot reach gateway for ${endpoint}`);
-    }
-  };
-
   // Place Robot Handler
   const handlePlaceRobot = async () => {
     setAutonomyError('');
     setPlaceMsg('');
     setIsPlacing(true);
     try {
+      // The gateway stops any run and turns the motors off before placing (owner decision 2026-12-09).
       const res = await fetch(`${gatewayBase}/api/brain/realign`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -927,9 +959,53 @@ export default function App() {
     }
   };
 
+  // Maze setup: the brain validates, rebuilds its map, saves it and sends the cell size to the car.
+  const loadMazeConfig = useCallback(() => {
+    fetch(`${gatewayBase}/api/maze/config`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((g) => {
+        if (g && g.rows) setMazeForm({ rows: g.rows, cols: g.cols, innerMm: Math.round(g.inner_mm), wallMm: Math.round(g.wall_mm) });
+      })
+      .catch(() => {});
+  }, [gatewayBase]);
+  useEffect(() => loadMazeConfig(), [loadMazeConfig]);
+
+  const handleSaveMaze = async (form: MazeForm) => {
+    setAutonomyError('');
+    setMazeMsg('');
+    setIsSavingMaze(true);
+    try {
+      const res = await fetch(`${gatewayBase}/api/maze/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rows: form.rows, cols: form.cols, inner_mm: form.innerMm, wall_mm: form.wallMm }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAutonomyError(typeof data.detail === 'string' ? data.detail : `Saving the maze failed (${res.status})`);
+        return;
+      }
+      setMazeForm({ rows: data.rows, cols: data.cols, innerMm: Math.round(data.inner_mm), wallMm: Math.round(data.wall_mm) });
+      setMazeDims({ rows: data.rows, cols: data.cols, cell: data.inner_mm / 1000 });
+      setHasPlacedRobot(false);
+      setPlacePicked(false);
+      setMazeMsg(t('stepper.mazeSaved', { rows: data.rows, cols: data.cols, pitch: Math.round(data.pitch_mm) }));
+    } catch (e) {
+      setAutonomyError('Cannot reach gateway to save the maze');
+    } finally {
+      setIsSavingMaze(false);
+    }
+  };
+
   // Autonomy command dispatcher
   const postAutonomy = async (body: Record<string, unknown>) => {
+    const requestedMode = String(body.mode ?? '');
+    if (pendingModeRef.current) return;
     setAutonomyError('');
+    setModeSwitchNotice('');
+    pendingModeRef.current = requestedMode;
+    setPendingMode(requestedMode);
+    const parkingScan = isScanParkingStage(autonomy.stage);
     try {
       const res = await fetch(`${gatewayBase}/api/autonomy/start`, {
         method: 'POST',
@@ -943,20 +1019,21 @@ export default function App() {
         return;
       }
       applyAutonomy(data);
+      const label = requestedMode === 'A_TO_B' ? t('modes.goTitle') : requestedMode === 'ESCAPE' ? t('modes.escapeTitle') : requestedMode === 'MANUAL' ? t('modes.manualTitle') : t('modes.scanTitle');
+      setModeSwitchNotice(parkingScan ? t('modes.switchComplete', { mode: label }) : t('modes.modeStarted', { mode: label }));
       if (data.stage) {
         setMazeStage(data.stage);
         setMazeActive(['ESCAPING', 'NAVIGATING', 'SCANNING'].includes(data.stage));
       }
     } catch (e) {
       setAutonomyError('Cannot reach the UI bridge');
+    } finally {
+      pendingModeRef.current = null;
+      setPendingMode(null);
     }
   };
 
   const handleScanStart = () => {
-    if (telemetry.state !== 'ARMED') {
-      setAutonomyError('ARM motors first before starting Scan mode.');
-      return;
-    }
     pendingAction.current = 'START_SCAN';
     lastActionTime.current = Date.now();
     return postAutonomy({ mode: 'SCAN' });
@@ -989,20 +1066,12 @@ export default function App() {
   };
 
   const handleEscape = () => {
-    if (telemetry.state !== 'ARMED') {
-      setAutonomyError('ARM motors first before starting Escape mode.');
-      return;
-    }
     return postAutonomy({ mode: 'ESCAPE' });
   };
 
   const handleAutonomousGo = (target = selectedCell) => {
     if (!target) {
       setAutonomyError('Select a target cell on the map first.');
-      return;
-    }
-    if (telemetry.state !== 'ARMED') {
-      setAutonomyError('ARM motors first before starting Autonomous navigation.');
       return;
     }
     return postAutonomy({ mode: 'A_TO_B', goal_cell: { row: target.row, col: target.col } });
@@ -1521,10 +1590,12 @@ export default function App() {
     keysActive: keysActive || dpadForwardHeld,
     manualBlocked: telemetry.manualBlocked,
     selectedCell,
-    hasPlacedRobot,
+    hasPlacedRobot: carPlaced,
     scan: autonomy.scan,
     telemetryFreshness,
     telemetryAgeSeconds,
+    sonarMm: { front: telemetry.rangeMm, left: telemetry.leftRangeMm ?? null, right: telemetry.rightRangeMm ?? null },
+    postLinkDisarm,
   }, t);
 
   // Rework 3 item 3: the honest formatters localize their '(no data)' /
@@ -1535,9 +1606,9 @@ export default function App() {
     staleAge: (seconds: number) => t('telemetry.stale', { age: t('telemetry.ageSeconds', { n: Math.max(1, Math.round(seconds)) }) }),
   }), [t]);
   const battery = formatBattery(telemetry.batteryMv, telemetryFreshness, telemetryAgeSeconds, telemetryLabels);
-  const sonarF = formatSonar('F', telemetry.rangeMm, telemetryFreshness, telemetryAgeSeconds, telemetryLabels);
-  const sonarL = formatSonar('L', telemetry.leftRangeMm, telemetryFreshness, telemetryAgeSeconds, telemetryLabels);
-  const sonarR = formatSonar('R', telemetry.rightRangeMm, telemetryFreshness, telemetryAgeSeconds, telemetryLabels);
+  const sonarF = formatSonar('FRONT', telemetry.rangeMm, telemetryFreshness, telemetryAgeSeconds, telemetryLabels);
+  const sonarL = formatSonar('LEFT', telemetry.leftRangeMm, telemetryFreshness, telemetryAgeSeconds, telemetryLabels);
+  const sonarR = formatSonar('RIGHT', telemetry.rightRangeMm, telemetryFreshness, telemetryAgeSeconds, telemetryLabels);
   const isWheelSlip = Boolean(telemetry.wheelSlip);
 
   return (
@@ -1746,28 +1817,6 @@ export default function App() {
             <EstopLabel />
           </button>
 
-          {/* ARM / DISARM MOTORS Button */}
-          <button
-            data-testid="btn-arm"
-            onClick={handleArmToggle}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '8px 18px',
-              borderRadius: 'var(--radius-sm)',
-              fontSize: 13,
-              fontWeight: 700,
-              backgroundColor: telemetry.state === 'ARMED' ? 'var(--color-danger)' : 'var(--color-success)',
-              color: '#ffffff',
-              border: 'none',
-              cursor: 'pointer',
-              minHeight: 44,
-            }}
-          >
-            <Power size={18} />
-            <ArmLabel armed={telemetry.state === 'ARMED'} />
-          </button>
         </div>
       </header>
 
@@ -1786,20 +1835,21 @@ export default function App() {
       >
         {/* 1. Guided Flow: 3 Steps Always Visible */}
         <GuidedStepper
-          robotState={telemetry.state}
-          hasPlacedRobot={hasPlacedRobot}
-          activeMode={autonomy.mode}
+          hasPlacedRobot={carPlaced}
           stage={autonomy.stage}
+          maze={{ ...mazeForm, rows: mazeDims.rows, cols: mazeDims.cols }}
+          onSaveMaze={handleSaveMaze}
+          isSavingMaze={isSavingMaze}
+          mazeMsg={mazeMsg}
           placeRow={placeRow}
           setPlaceRow={setPlaceRow}
           placeCol={placeCol}
           setPlaceCol={setPlaceCol}
           placeHeading={placeHeading}
           setPlaceHeading={setPlaceHeading}
-          maxRows={mazeDims.rows}
-          maxCols={mazeDims.cols}
+          placePicked={placePicked}
+          setPlacePicked={setPlacePicked}
           onPlaceRobot={handlePlaceRobot}
-          onArmToggle={handleArmToggle}
           placeMsg={placeMsg}
           isPlacing={isPlacing}
         />
@@ -1813,7 +1863,6 @@ export default function App() {
           selectedCell={selectedCell}
           autonomyError={autonomyError}
           telemetryFreshness={telemetryFreshness}
-          onRecoverClick={() => setIsRecoverOpen(true)}
         />
         <WhyFeed decisions={autonomy.decisions} scanRunning={autonomy.mode === 'SCAN' && autonomy.stage === 'SCANNING'} />
         <div data-testid="sentinel-alerts" aria-live="polite" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -1837,7 +1886,7 @@ export default function App() {
         <ModeCards
           currentMode={autonomy.mode}
           stage={autonomy.stage}
-          isArmed={telemetry.state === 'ARMED'}
+          isReady={carPlaced || telemetry.state === 'ARMED'}
           canCommand={canCommand}
           selectedCell={selectedCell}
           goalCell={autonomy.goal}
@@ -1847,6 +1896,8 @@ export default function App() {
           onAutonomousGo={handleAutonomousGo}
           onScanStart={handleScanStart}
           onScanStop={handleScanStop}
+          pendingMode={pendingMode}
+          modeSwitchNotice={modeSwitchNotice}
         />
 
         {/* 4. Interactive Map & Teleoperation Controls */}
@@ -2066,6 +2117,7 @@ export default function App() {
               disabled={!canCommand}
               disabledReason={canCommand ? null : t('modes.offlineReason')}
             />
+            <HornButton onHorn={(on) => { void handleHorn(on); }} disabled={!canCommand} />
             <AssistantPanel
               status={{ pose: poseEverSeen ? robotCell : null, coverage: autonomy.scan?.coverage_pct ?? null, batteryPct: telemetry.batteryPct ?? null, lastDecision: autonomy.last_decision }}
               rows={mazeDims.rows}
@@ -2134,21 +2186,6 @@ export default function App() {
         />
       </main>
 
-      {/* 6. Guided Recover Modal */}
-      <RecoverModal
-        isOpen={isRecoverOpen}
-        onClose={() => setIsRecoverOpen(false)}
-        gatewayBase={gatewayBase}
-        currentCell={{ row: robotCell.row ?? 0, col: robotCell.col ?? 0, heading: robotCell.heading ?? 0 }}
-        maxRows={mazeDims.rows}
-        maxCols={mazeDims.cols}
-        poseKnown={poseKnown}
-        onRecoverSuccess={() => {
-          setAutonomyError('');
-          setHasPlacedRobot(true);
-        }}
-        onError={(err) => setAutonomyError(err)}
-      />
 
       {/* 7. Mobile Sticky Bottom Bar (Always Accessible on Phone) */}
       <div

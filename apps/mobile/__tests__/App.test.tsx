@@ -48,6 +48,18 @@ describe('EchoMaze mobile connection and screens', () => {
     expect(nextReconnectDelay(MAX_RECONNECT_DELAY_MS)).toBe(MAX_RECONNECT_DELAY_MS);
   });
 
+  it('shows "no echo" (not a red 0 mm) when a sonar has no reading', async () => {
+    const screen = render(<App />);
+    await waitFor(() => expect(sockets.length).toBe(1));
+    act(() => {
+      sockets[0].onopen?.();
+      sockets[0].onmessage?.({ data: JSON.stringify({ state: 'DISARMED', range_mm: 0, left_range_mm: 0, right_range_mm: 250 }) });
+    });
+    await waitFor(() => expect([].concat(screen.getByTestId('sonar-right').props.children).join('')).toBe('250 mm'));
+    expect([].concat(screen.getByTestId('sonar-front').props.children).join('')).toBe('-- (no echo)');
+    expect([].concat(screen.getByTestId('sonar-left').props.children).join('')).toBe('-- (no echo)');
+  });
+
   it('shows connection, battery and all three live sonar fields', async () => {
     const screen = render(<App />);
     await waitFor(() => expect(sockets.length).toBe(1));
@@ -61,9 +73,9 @@ describe('EchoMaze mobile connection and screens', () => {
     });
     await waitFor(() => expect(screen.getByText('ONLINE')).toBeTruthy());
     expect(screen.getByText(/7777 mV/)).toBeTruthy();
-    expect(screen.getByTestId('sonar-front').props.children.join('')).toBe('210 mm');
-    expect(screen.getByTestId('sonar-left').props.children.join('')).toBe('430 mm');
-    expect(screen.getByTestId('sonar-right').props.children.join('')).toBe('520 mm');
+    expect([].concat(screen.getByTestId('sonar-front').props.children).join('')).toBe('210 mm');
+    expect([].concat(screen.getByTestId('sonar-left').props.children).join('')).toBe('430 mm');
+    expect([].concat(screen.getByTestId('sonar-right').props.children).join('')).toBe('520 mm');
     expect(screen.getByText('2D OCCUPANCY GRID & NAV')).toBeTruthy();
   });
 
@@ -111,10 +123,13 @@ describe('EchoMaze mobile connection and screens', () => {
     });
     const screen = render(<App />);
     await waitFor(() => expect(sockets.length).toBe(1));
-    act(() => { sockets[0].onopen?.(); });
+    act(() => {
+      sockets[0].onopen?.();
+      sockets[0].onmessage?.({ data: JSON.stringify({ state: 'ARMED' }) });
+    });
     await waitFor(() => expect(screen.getByText('ONLINE')).toBeTruthy());
 
-    expect(screen.getByLabelText('AUTONOMOUS').props.accessibilityState.disabled).toBe(true);
+    expect(screen.getByLabelText('AUTONOMOUS').props.accessibilityState.disabled).toBe(false);
     fireEvent.press(screen.getByLabelText('ESCAPE'));
     await waitFor(() => expect(screen.getByTestId('autonomy-status').props.children.join('')).toContain('MODE: ESCAPE'));
     fireEvent.press(screen.getByLabelText('MANUAL'));
@@ -125,10 +140,10 @@ describe('EchoMaze mobile connection and screens', () => {
     await waitFor(() => expect(posts().map((b) => b.mode)).toEqual(['ESCAPE', 'MANUAL']));
   });
 
-  it('shows the bridge error when Autonomous is refused (e.g. not armed)', async () => {
+  it('shows the gateway error when a mission is refused (e.g. the car cannot arm)', async () => {
     (globalThis.fetch as jest.Mock).mockImplementation(async (url: string) => {
       if (String(url).endsWith('/api/autonomy/start')) {
-        return { ok: false, status: 409, json: async () => ({ detail: 'Robot is not ARMED. Arm it before starting an autonomous mode.' }) };
+        return { ok: false, status: 504, json: async () => ({ detail: 'The car did not arm (state FAULT_SENSOR). Check that it is switched on and connected.' }) };
       }
       return { ok: true, status: 200, json: async () => ({ width: 1, height: 1, data: [0] }) };
     });
@@ -136,7 +151,7 @@ describe('EchoMaze mobile connection and screens', () => {
     await waitFor(() => expect(sockets.length).toBe(1));
     act(() => { sockets[0].onopen?.(); });
     fireEvent.press(screen.getByLabelText('ESCAPE'));
-    await waitFor(() => expect(screen.getByTestId('autonomy-error').props.children).toContain('not ARMED'));
+    await waitFor(() => expect(screen.getByTestId('autonomy-error').props.children).toContain('The car did not arm'));
   });
 
   it('shows action error banner when ESTOP request fails', async () => {
@@ -181,6 +196,44 @@ describe('EchoMaze mobile connection and screens', () => {
     await waitFor(() => expect(screen.getByTestId('action-error-text').props.children.join('')).toContain('Maze autonomy engine unavailable'));
   });
 
+  it('D-pad drives with ONE client_id while real sonar telemetry keeps changing', async () => {
+    // Real-car regression: the TeleopController was rebuilt on every front-sonar change, so each
+    // press used a new client_id and the lease held by the previous id refused it (409, no motion).
+    let leaseOwner: string | null = null;
+    const acquireIds: string[] = [];
+    const driveIds: string[] = [];
+    (globalThis.fetch as jest.Mock).mockImplementation(async (url: string, init?: any) => {
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (String(url).endsWith('/api/teleop/acquire')) {
+        acquireIds.push(body.client_id);
+        if (leaseOwner && leaseOwner !== body.client_id) {
+          return { ok: false, status: 409, json: async () => ({ granted: false, detail: 'held by another client' }) };
+        }
+        leaseOwner = body.client_id;
+        return { ok: true, status: 200, json: async () => ({ granted: true, lease: { client_id: body.client_id, expires_at_ms: Date.now() + 1500 } }) };
+      }
+      if (String(url).endsWith('/ws/teleop')) {
+        driveIds.push(body.client_id);
+        return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    const screen = render(<App />);
+    await waitFor(() => expect(sockets.length).toBe(1));
+    const frame = (range: number) => act(() => {
+      sockets[0].onmessage?.({ data: JSON.stringify({ state: 'ARMED', range_mm: range, left_range_mm: 300, right_range_mm: 300 }) });
+    });
+    act(() => { sockets[0].onopen?.(); });
+    frame(400);
+    for (const range of [410, 395, 420]) {
+      fireEvent.press(screen.getByTestId('dpad-up'));
+      frame(range);
+      await waitFor(() => expect(driveIds.length).toBeGreaterThan(0));
+    }
+    await waitFor(() => expect(driveIds.length).toBeGreaterThanOrEqual(3));
+    expect(new Set([...acquireIds, ...driveIds]).size).toBe(1);
+  });
+
   it('shows action error banner when teleop drive lease is rejected', async () => {
     (globalThis.fetch as jest.Mock).mockImplementation(async (url: string) => {
       if (String(url).endsWith('/api/teleop/acquire')) {
@@ -201,17 +254,15 @@ describe('EchoMaze mobile connection and screens', () => {
     (globalThis.fetch as jest.Mock).mockImplementation(async (url: string, init?: any) => {
       if (String(url).endsWith('/api/brain/realign')) {
         calls.push(JSON.parse(init.body));
-        return { ok: true, status: 200, json: async () => ({ status: 'OK', message: 'placed at (2,1); ARM now' }) };
+        return { ok: true, status: 200, json: async () => ({ status: 'OK', message: 'placed at (2,1); pick a mission' }) };
       }
       return { ok: true, status: 200, json: async () => ({}) };
     });
     const screen = render(<App />);
     await waitFor(() => expect(sockets.length).toBe(1));
     act(() => { sockets[0].onopen?.(); sockets[0].onmessage?.({ data: JSON.stringify({ state: 'DISARMED' }) }); });
-    fireEvent.changeText(screen.getByLabelText('Place row'), '2');
-    fireEvent.changeText(screen.getByLabelText('Place col'), '1');
-    fireEvent.press(screen.getByLabelText('Facing S'));
-    fireEvent.press(screen.getByLabelText('PLACE ROBOT'));
+    for (let i = 0; i < 3; i++) fireEvent.press(screen.getByTestId('place-cell-2-1'));   // pick (N), then E, then S
+    fireEvent.press(screen.getByTestId('btn-place-robot'));
     await waitFor(() => expect(screen.getByTestId('place-robot-msg')).toBeTruthy());
     expect(calls).toEqual([{ start_row: 2, start_col: 1, start_heading: 2 }]);
   });
@@ -226,15 +277,36 @@ describe('EchoMaze mobile connection and screens', () => {
     const screen = render(<App />);
     await waitFor(() => expect(sockets.length).toBe(1));
     act(() => { sockets[0].onopen?.(); sockets[0].onmessage?.({ data: JSON.stringify({ state: 'DISARMED' }) }); });
-    fireEvent.press(screen.getByLabelText('PLACE ROBOT'));
+    fireEvent.press(screen.getByTestId('place-cell-0-0'));
+    fireEvent.press(screen.getByTestId('btn-place-robot'));
     await waitFor(() => expect(screen.getByTestId('action-error-text').props.children.join('')).toContain('DISARM first'));
   });
 
-  it('Place robot step is hidden while ARMED', async () => {
+  it('Place robot stays available while ARMED and there is no ARM button', async () => {
     const screen = render(<App />);
     await waitFor(() => expect(sockets.length).toBe(1));
     act(() => { sockets[0].onopen?.(); sockets[0].onmessage?.({ data: JSON.stringify({ state: 'ARMED' }) }); });
-    await waitFor(() => expect(screen.queryByTestId('place-robot')).toBeNull());
+    await waitFor(() => expect(screen.getByTestId('place-robot')).toBeTruthy());
+    expect(screen.queryByTestId('btn-arm')).toBeNull();
+    expect(screen.queryByText(/ARM MOTORS/)).toBeNull();
+  });
+
+  it('one Place tap while ARMED sends only realign: the gateway disarms first (2026-12-09)', async () => {
+    (globalThis.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/brain/realign')) return { ok: true, status: 200, json: async () => ({ status: 'OK', message: 'Robot placed' }) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    const screen = render(<App />);
+    await waitFor(() => expect(sockets.length).toBe(1));
+    act(() => {
+      sockets[0].onopen?.();
+      sockets[0].onmessage?.({ data: JSON.stringify({ state: 'ARMED' }) });
+    });
+    fireEvent.press(screen.getByTestId('place-cell-1-1'));
+    fireEvent.press(screen.getByTestId('btn-place-robot'));
+    await waitFor(() => expect((globalThis.fetch as jest.Mock).mock.calls.some(([url]) => String(url).endsWith('/api/brain/realign'))).toBe(true));
+    const urls = (globalThis.fetch as jest.Mock).mock.calls.map(([url]) => String(url));
+    expect(urls.some((url) => url.endsWith('/api/disarm') || url.endsWith('/api/arm'))).toBe(false);
   });
 
   it('shows the exact autonomy-start refusal message when position is unknown after manual driving', async () => {
@@ -267,46 +339,18 @@ describe('EchoMaze mobile connection and screens', () => {
     });
   });
 
-  it('passes pose_known=false to RecoverModal when autonomy or telemetry reports pose_known false', async () => {
-    (globalThis.fetch as jest.Mock).mockImplementation(async (url: string) => {
-      const u = String(url);
-      if (u.endsWith('/api/disarm')) {
-        return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-      }
-      if (u.endsWith('/api/status')) {
-        return { ok: true, status: 200, json: async () => ({ robot_state: 'DISARMED', state: 'DISARMED' }) };
-      }
-      if (u.endsWith('/api/sim/pose')) {
-        return { ok: true, status: 200, json: async () => ({ available: true, row: 2, col: 1, heading: 0, heading_label: 'North' }) };
-      }
-      return { ok: true, status: 200, json: async () => ({}) };
-    });
-
+  it('a lost position shows the place grid and never a Recover button', async () => {
     const screen = render(<App />);
     await waitFor(() => expect(sockets.length).toBe(1));
     act(() => {
       sockets[0].onopen?.();
-      // Robot in FAULT with pose_known: false
       sockets[0].onmessage?.({
-        data: JSON.stringify({
-          state: 'FAULT',
-          fault_reason: 'position uncertain',
-          pose: { row: 3, col: 3, heading: 0, pose_known: false },
-        }),
+        data: JSON.stringify({ state: 'FAULT', fault_reason: 'position uncertain', pose: { row: 3, col: 3, heading: 0, pose_known: false } }),
       });
     });
-
-    // Open Recover modal via status banner
-    await waitFor(() => expect(screen.getByTestId('btn-recover')).toBeTruthy());
-    fireEvent.press(screen.getByTestId('btn-recover'));
-
-    // RecoverModal should open with pose_known=false behavior:
-    await waitFor(() => {
-      expect(screen.getByTestId('recover-pose-unknown')).toBeTruthy();
-      expect(screen.getByTestId('recover-row-empty')).toBeTruthy();
-      expect(screen.getByTestId('recover-col-empty')).toBeTruthy();
-      expect(screen.getByTestId('recover-confirm-btn').props.accessibilityState?.disabled).toBe(true);
-    });
+    await waitFor(() => expect(screen.getByTestId('place-grid')).toBeTruthy());
+    expect(screen.queryByTestId('btn-recover')).toBeNull();     // no Recover button at all
+    expect(screen.queryByTestId('recover-modal')).toBeNull();
   });
 
   it('displays live manual blocked banner and Forward Blocked status when manualBlocked is active', async () => {
@@ -348,39 +392,20 @@ describe('EchoMaze mobile connection and screens', () => {
     });
   });
 
-  it('allows one-tap E-STOP directly while RecoverModal is open and calls /api/estop', async () => {
+  it('the sticky E-STOP still works one-tap while the car is faulted', async () => {
     (globalThis.fetch as jest.Mock).mockImplementation(async (url: string) => {
       if (String(url).endsWith('/api/estop')) {
         return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
       }
       return { ok: true, status: 200, json: async () => ({}) };
     });
-
     const screen = render(<App />);
     await waitFor(() => expect(sockets.length).toBe(1));
-
-    // Simulate telemetry fault requiring recovery
     act(() => {
       sockets[0].onopen?.();
-      sockets[0].onmessage?.({
-        data: JSON.stringify({
-          state: 'FAULT_ESTOP',
-          fault_mask: 1,
-          fault_reason: 'E-STOP latched',
-        }),
-      });
+      sockets[0].onmessage?.({ data: JSON.stringify({ state: 'FAULT_ESTOP', fault_mask: 1, fault_reason: 'E-STOP latched' }) });
     });
-
-    // Recover button should appear in StatusBanner
-    await waitFor(() => expect(screen.getByTestId('btn-recover')).toBeTruthy());
-    fireEvent.press(screen.getByTestId('btn-recover'));
-
-    // RecoverModal should be visible with btn-estop-modal
-    await waitFor(() => expect(screen.getByTestId('btn-estop-modal')).toBeTruthy());
-
-    // Press E-STOP inside the open modal
-    fireEvent.press(screen.getByTestId('btn-estop-modal'));
-
+    fireEvent.press(screen.getByTestId('btn-estop-mobile'));
     await waitFor(() => {
       const calls = (globalThis.fetch as jest.Mock).mock.calls.map(([url]) => String(url));
       expect(calls.some((url) => url.endsWith('/api/estop'))).toBe(true);
@@ -575,3 +600,14 @@ describe('EchoMaze mobile connection and screens', () => {
   });
 });
 
+
+describe('always armed (owner decision 2026-12-09)', () => {
+  it('the state badge never shows ARM words', () => {
+    const { carStateLabel } = require('../App');
+    expect(carStateLabel('ARMED')).toBe('READY');
+    expect(carStateLabel('DISARMED')).toBe('STARTING');
+    expect(carStateLabel('')).toBe('STARTING');
+    expect(carStateLabel('FAULT_LINK')).toBe('NO LINK');
+    expect(carStateLabel('FAULT_ESTOP')).toBe('E-STOP');
+  });
+});

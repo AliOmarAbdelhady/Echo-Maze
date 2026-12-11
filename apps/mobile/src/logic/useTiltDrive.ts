@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
-import { anglesFromGravity, gravityFromExpoEvent, computeTiltDrive, DEFAULT_TILT_CONFIG, emaFilter, isPanicShake, slewLimit, type Acceleration, type DriveCommand, type TiltAngles, type TiltDriveConfig } from './tiltDrive';
+import { anglesFromGravity, gravityFromExpoEvent, rawAccelFromExpoEvent, computeTiltDrive, DEFAULT_TILT_CONFIG, emaFilter, isPanicShake, slewLimit, type Acceleration, type DriveCommand, type TiltAngles, type TiltDriveConfig } from './tiltDrive';
+
+// Responsiveness (real car, 2026-12-08): the fused rotation-vector gravity is already smooth, so the EMA only removes
+// sensor jitter (alpha 0.5 at 30 Hz ~ 50 ms) instead of the old 0.2 (~250 ms lag). The slew limit (was 1 m/s^2: 250 ms
+// just to reach the motors' start speed) now lets a tilt reach the start speed in one 100 ms tick; the firmware still
+// ramps PWM over 150 ms (Esp32Motors MAX_SLEW_PER_STEP), so the wheels never step.
+export const TILT_SENSOR_INTERVAL_MS = 33;
+export const TILT_EMA_ALPHA = 0.5;
+export const TILT_SLEW_V_MPS2 = 3.0;
+export const TILT_SLEW_W_RADPS2 = 12.0;
 
 export interface TiltSensorSource {
   available?: boolean;
-  subscribe(callback: (sample: Acceleration) => void): () => void;
+  /** sample = gravity for the tilt angles; raw = gravity + hand motion for the shake detector (defaults to sample). */
+  subscribe(callback: (sample: Acceleration, raw?: Acceleration) => void): () => void;
 }
 export interface TiltTeleop { sendDrive(vx: number, wz: number): void | Promise<void> }
 export interface UseTiltDriveOptions {
@@ -30,7 +40,7 @@ export function createExpoTiltSensorSource(): TiltSensorSource {
     const accelerometer = sensors.Accelerometer;
     const module = motion?.isAvailableAsync ? motion : accelerometer;
     if (!module?.addListener) return { available: false, subscribe: () => () => {} };
-    module.setUpdateInterval?.(50);
+    module.setUpdateInterval?.(TILT_SENSOR_INTERVAL_MS);
     return {
       available: true,
       subscribe(callback) {
@@ -38,7 +48,7 @@ export function createExpoTiltSensorSource(): TiltSensorSource {
         const subscription = module.addListener((event: any) => {
           // Sign/unit conventions differ per expo source: see gravityFromExpoEvent (never the gravity-free `acceleration`).
           const gravity = gravityFromExpoEvent(event, kind);
-          if (gravity) callback(gravity);
+          if (gravity) callback(gravity, rawAccelFromExpoEvent(event, kind) ?? gravity);
         });
         return () => subscription?.remove?.();
       },
@@ -81,12 +91,13 @@ export function useTiltDrive({ source, teleop, deadmanHeld, enabled = true, conf
     if (!enabled || !sensorAvailable) return;
     let unsubscribe = () => {};
     try {
-      unsubscribe = sourceRef.current.subscribe((sample) => {
+      unsubscribe = sourceRef.current.subscribe((sample, rawAccel) => {
         sampleAt.current = Date.now(); raw.current = sample;
-        if (isPanicShake(accelPrev.current, sample)) { panicRef.current = true; needsReleaseRef.current = true; setPanic(true); }
-        accelPrev.current = sample;
+        const shake = rawAccel ?? sample;   // the fused gravity never "shakes": detect on the raw accelerometer
+        if (isPanicShake(accelPrev.current, shake)) { panicRef.current = true; needsReleaseRef.current = true; setPanic(true); }
+        accelPrev.current = shake;
         const calculated = anglesFromGravity(sample.x, sample.y, sample.z);
-        const filtered = emaFilter(anglesRef.current, calculated);
+        const filtered = emaFilter(anglesRef.current, calculated, TILT_EMA_ALPHA);
         anglesRef.current = filtered; setAngles(filtered);
       });
     } catch { setSensorAvailable(false); }
@@ -107,7 +118,7 @@ export function useTiltDrive({ source, teleop, deadmanHeld, enabled = true, conf
     const timer = setInterval(() => {
       if (Date.now() - sampleAt.current > 300 || !raw.current || panicRef.current || !deadmanRef.current || !enabledRef.current || appState.current !== 'active') { sendStopOnce(); return; }
       const target = computeTiltDrive(anglesRef.current, zero, true, config);
-      const command = slewLimit(previousCommand.current, target, 100, 1.0, 4.0);
+      const command = slewLimit(previousCommand.current, target, 100, TILT_SLEW_V_MPS2, TILT_SLEW_W_RADPS2);
       previousCommand.current = command; stopped.current = false;
       void teleopRef.current.sendDrive(command.vx, command.wz);
     }, 100);

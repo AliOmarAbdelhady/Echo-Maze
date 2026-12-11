@@ -2,6 +2,7 @@ import type {
   GridCell,
   MapData,
   MazeAlgorithm,
+  MazeConfig,
   SimPoseInfo,
   TeleopLease,
   ScanProgress,
@@ -58,6 +59,7 @@ export interface AutonomyResponse {
   stage?: string;
   fault_reason?: string;
   goal?: GridCell | null;
+  exit?: { row?: number; col?: number; side?: string; [key: string]: unknown } | null;
   pose?: {
     row: number;
     col: number;
@@ -65,23 +67,36 @@ export interface AutonomyResponse {
     heading_label?: string;
     inside_maze?: boolean;
     pose_known?: boolean;
+    pose_provisional?: boolean;
+    x?: number;
+    y?: number;
+    theta?: number;
   };
   pose_known?: boolean;
   maze?: {
     rows: number;
     cols: number;
     cell_size_m: number;
+    cell_pitch_m: number;
   };
-  planned_path?: Array<{ x: number; y: number }>;
-  explored_percent?: number;
+  diagnostics?: Record<string, number | boolean | string | null>;
   scan?: ScanProgress | null;
-  scan_path?: any;
+  scan_path?: GridCell[] | null;
+  decisions?: Array<{ seq: number; t_ms: number; action: string; why: string }>;
+  last_decision?: { why?: string; [key: string]: unknown } | null;
+  maze_parts?: unknown;
 }
 
 export interface ActionResult {
   status?: string;
   message?: string;
   detail?: string;
+}
+
+export interface HornResponse {
+  status?: string;
+  horn?: boolean;
+  message?: string;
 }
 
 export interface RealignParams {
@@ -176,8 +191,37 @@ export const api = {
     return request<ActionResult>(`${gatewayBase}/api/disarm`, { method: 'POST' }, fetchFn);
   },
 
+  getMazeConfig(gatewayBase: string, fetchFn: typeof fetch = fetch): Promise<MazeConfig> {
+    return request<MazeConfig>(`${gatewayBase}/api/maze/config`, { method: 'GET' }, fetchFn);
+  },
+
+  postMazeConfig(gatewayBase: string, config: MazeConfig, fetchFn: typeof fetch = fetch): Promise<MazeConfig> {
+    return request<MazeConfig>(
+      `${gatewayBase}/api/maze/config`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rows: config.rows, cols: config.cols, inner_mm: config.inner_mm, wall_mm: config.wall_mm }),
+      },
+      fetchFn,
+    );
+  },
+
   postEstop(gatewayBase: string, fetchFn: typeof fetch = fetch): Promise<ActionResult> {
     return request<ActionResult>(`${gatewayBase}/api/estop`, { method: 'POST' }, fetchFn);
+  },
+
+  /** Horn (hold-to-sound): on=true at press and every 150 ms while held, on=false at release. */
+  postHorn(gatewayBase: string, on: boolean, fetchFn: typeof fetch = fetch): Promise<HornResponse> {
+    return request<HornResponse>(
+      `${gatewayBase}/api/horn`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ on }),
+      },
+      fetchFn,
+    );
   },
 
   postRealign(

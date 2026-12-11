@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api, ApiError } from './api';
 import type { TeleopLease } from './types';
 
 export const MANUAL_BLOCK_RANGE_MM = 150;
@@ -110,7 +110,31 @@ export class TeleopController {
     }
   }
 
+  // "Latest command wins" mailbox (real car, 2026-12-08): tilt/D-pad call sendDrive every 100 ms without awaiting,
+  // and over the car's Wi-Fi an HTTP POST can take longer than that. Parallel POSTs piled up and could arrive out of
+  // order (a stale "go" landing after a "stop"). Now at most one drive is in flight; newer calls replace the waiting
+  // one, which is sent as soon as the previous answer returns. Stale teleop input is worse than dropped input:
+  // https://docs.livekit.io/robotics/teleop/robot/ . The 300 ms TTL still stops the car if the link stalls.
+  private inFlight = false;
+  private pending: { vx: number; wz: number } | null = null;
+
   async sendDrive(vx: number, wz: number): Promise<void> {
+    if (this.inFlight) {
+      this.pending = { vx, wz };
+      return;
+    }
+    this.inFlight = true;
+    try {
+      await this.sendDriveNow(vx, wz);
+    } finally {
+      this.inFlight = false;
+      const next = this.pending;
+      this.pending = null;
+      if (next) await this.sendDrive(next.vx, next.wz);
+    }
+  }
+
+  private async sendDriveNow(vx: number, wz: number): Promise<void> {
     const robotState = (this.options.getRobotState() || '').toUpperCase();
     if (robotState !== 'ARMED') return;
 
@@ -141,6 +165,10 @@ export class TeleopController {
         this.options.fetchFn,
       );
     } catch (err: any) {
+      if (err instanceof ApiError && err.status === 409 && /scan stop in progress/i.test(err.detail)) {
+        this.options.onNotice?.('Stopping the scan safely. Release, then drive again in a moment.');
+        return;
+      }
       this.options.onError?.(err?.message || 'Failed to send teleop command');
     }
   }

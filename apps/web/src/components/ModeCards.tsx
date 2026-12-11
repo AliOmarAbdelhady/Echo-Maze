@@ -4,11 +4,13 @@ import type { ScanProgress } from '../statusMapping';
 import { scanChipParts } from '../statusMapping';
 import { useI18n } from '../i18n';
 import { disabledButtonVisual } from '../buttonStates';
+import { isScanParkingStage, modeRequestBusy } from '../interactionPolicy';
 
 interface ModeCardsProps {
   currentMode: string;
   stage: string;
-  isArmed: boolean;
+  /** The car is placed (or the brain already knows where it is). Missions arm the car themselves (2026-12-09). */
+  isReady: boolean;
   /** False while the UI bridge is offline: motion commands cannot reach the
    *  robot, so the mode buttons render disabled with an offline reason
    *  (Defect 4). Handlers themselves are untouched. */
@@ -21,6 +23,8 @@ interface ModeCardsProps {
   onAutonomousGo: () => void;
   onScanStart?: () => void;
   onScanStop?: () => void;
+  pendingMode?: string | null;
+  modeSwitchNotice?: string;
 }
 
 /** Inline arrow for the "A → B" label (Defect 6): the → text glyph falls back
@@ -35,7 +39,7 @@ const ArrowGlyph: React.FC = () => (
 export const ModeCards: React.FC<ModeCardsProps> = ({
   currentMode,
   stage,
-  isArmed,
+  isReady,
   canCommand,
   selectedCell,
   goalCell,
@@ -45,6 +49,8 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
   onAutonomousGo,
   onScanStart,
   onScanStop,
+  pendingMode = null,
+  modeSwitchNotice = '',
 }) => {
   const { t } = useI18n();
   const isEscapeActive = currentMode === 'ESCAPE' && ['ESCAPING', 'CONFIRMING_EXIT'].includes(stage);
@@ -62,7 +68,7 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
   // Defect 4: reason text under a disabled button — offline outranks arming.
   const commandReason = !canCommand
     ? t('modes.offlineReason')
-    : !isArmed
+    : !isReady
       ? t('modes.requiresArmed')
       : null;
 
@@ -74,6 +80,18 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
         gap: 14,
       }}
     >
+      {(pendingMode || modeSwitchNotice) && (
+        <div
+          data-testid="mode-switch-status"
+          role="status"
+          aria-live="polite"
+          style={{ gridColumn: '1 / -1', padding: 12, borderRadius: 'var(--radius-sm)', background: 'var(--color-primary-subtle)', border: '1px solid var(--color-primary)', color: 'var(--color-text-main)', fontWeight: 700, textAlign: 'center' }}
+        >
+          {pendingMode
+            ? t(isScanParkingStage(stage) ? 'modes.switching' : 'modes.starting', { mode: pendingMode === 'A_TO_B' ? t('modes.goTitle') : pendingMode === 'ESCAPE' ? t('modes.escapeTitle') : pendingMode === 'MANUAL' ? t('modes.manualTitle') : t('modes.scanTitle') })
+            : modeSwitchNotice}
+        </div>
+      )}
       {/* Card 1: Escape the maze */}
       <div
         data-testid="card-escape"
@@ -122,9 +140,9 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
         <button
           data-testid="btn-escape"
           onClick={onEscape}
-          disabled={escaped || isEscapeActive || !isArmed || !canCommand}
-          aria-busy={isEscapeActive}
-          title={!canCommand ? t('modes.offlineReason') : escaped ? t('modes.escapedTitle') : !isArmed ? t('modes.armFirst') : t('modes.escapeStartTitle')}
+          disabled={escaped || isEscapeActive || !isReady || !canCommand || modeRequestBusy(pendingMode)}
+          aria-busy={isEscapeActive || pendingMode === 'ESCAPE'}
+          title={!canCommand ? t('modes.offlineReason') : escaped ? t('modes.escapedTitle') : !isReady ? t('modes.armFirst') : t('modes.escapeStartTitle')}
           style={{
             minHeight: 44,
             padding: '10px 16px',
@@ -134,14 +152,14 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
             // Rework 2 item 5: clearly-distinct disabled look (transparent +
             // dashed token border + reduced opacity) instead of the slate fill
             // that read like the outlined MANUAL button at 1440px.
-            ...(!isArmed || !canCommand
+            ...(!isReady || !canCommand
               ? disabledButtonVisual
               : {
                   backgroundColor: escaped ? 'var(--color-success-bg)' : isEscapeActive ? '#d97706' : '#f59e0b',
                   color: escaped ? 'var(--color-success)' : '#090d16',
                   border: 'none',
                 }),
-            cursor: !isArmed || !canCommand || escaped || isEscapeActive ? 'not-allowed' : 'pointer',
+            cursor: !isReady || !canCommand || escaped || isEscapeActive ? 'not-allowed' : 'pointer',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -240,11 +258,11 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
           <button
             data-testid="btn-scan"
             onClick={onScanStart}
-            disabled={!isArmed || !canCommand || isScanning || isStopping}
+            disabled={!isReady || !canCommand || isScanning || isStopping || Boolean(pendingMode)}
             title={
               !canCommand
                 ? t('modes.offlineReason')
-                : !isArmed
+                : !isReady
                 ? t('modes.armFirst')
                 : isStopping
                 ? t('modes.scanStoppingTitle')
@@ -261,14 +279,14 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
               borderRadius: 'var(--radius-sm)',
               fontSize: 13,
               fontWeight: 700,
-              ...(!isArmed || !canCommand || isScanning || isStopping
+              ...(!isReady || !canCommand || isScanning || isStopping
                 ? disabledButtonVisual
                 : {
                     backgroundColor: 'var(--color-primary)',
                     color: '#090d16',
                     border: 'none',
                   }),
-              cursor: !isArmed || !canCommand || isScanning || isStopping ? 'not-allowed' : 'pointer',
+              cursor: !isReady || !canCommand || isScanning || isStopping ? 'not-allowed' : 'pointer',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -283,7 +301,7 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
           <button
             data-testid="btn-stop-scan"
             onClick={onScanStop}
-            disabled={!isScanning}
+            disabled={!isScanning || Boolean(pendingMode)}
             title={!isScanning ? t('modes.stopScanIdleTitle') : t('modes.stopScanTitle')}
             style={{
               minHeight: 44,
@@ -364,7 +382,8 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
         <button
           data-testid="btn-manual"
           onClick={onManual}
-          title={!isArmed ? t('modes.armFirst') : t('modes.manualTitleAttr')}
+          disabled={!canCommand || Boolean(pendingMode)}
+          title={!isReady ? t('modes.armFirst') : t('modes.manualTitleAttr')}
           style={{
             minHeight: 44,
             padding: '10px 16px',
@@ -440,14 +459,14 @@ export const ModeCards: React.FC<ModeCardsProps> = ({
              and the bridge answered 400 "Bad Request or Validation Error".
              Call with no argument so the default (selectedCell) applies. */
           onClick={() => onAutonomousGo()}
-          aria-busy={isAutoActive}
-          disabled={!selectedCell || isAutoActive || !canCommand}
+          aria-busy={isAutoActive || pendingMode === 'A_TO_B'}
+          disabled={isAutoActive || !canCommand || Boolean(pendingMode)}
           title={
             !canCommand
               ? t('modes.offlineReason')
               : !selectedCell
               ? t('modes.goPickTitle')
-              : !isArmed
+              : !isReady
               ? t('modes.armFirst')
               : t('modes.goToTitle', { row: selectedCell.row, col: selectedCell.col })
           }

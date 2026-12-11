@@ -18,14 +18,14 @@ import { theme } from './src/theme';
 import { useRobot, calculateBatterySoc } from './src/logic/useRobot';
 import { api } from './src/logic/api';
 import { checkManualBlock } from './src/logic/teleop';
-import type { MazeAlgorithm, RecoverStep } from './src/logic/types';
+import type { MazeAlgorithm, MazeConfig } from './src/logic/types';
 import { StatusBanner } from './src/components/StatusBanner';
 import { GuidedStepper } from './src/components/GuidedStepper';
 import { ModeCards } from './src/components/ModeCards';
 import { MazeMap } from './src/components/MazeMap';
 import { Dpad } from './src/components/Dpad';
 import { TiltController } from './src/components/TiltController';
-import { RecoverModal } from './src/components/RecoverModal';
+import { HornButton } from './src/components/HornButton';
 import { AdvancedDrawer } from './src/components/AdvancedDrawer';
 import { AssistantPanel } from './src/features/assistant/AssistantPanel';
 
@@ -57,10 +57,14 @@ function CockpitContent() {
     actionError,
     setActionError,
     autonomyError,
+    pendingMode,
+    modeSwitchNotice,
     manualBlockNotice,
     friendlyStatus,
     emergencyStop,
-    armToggle,
+    mazeConfig,
+    saveMaze,
+    discovering,
     placeRobot,
     escape,
     manual,
@@ -70,6 +74,8 @@ function CockpitContent() {
     driveHold,
     driveRelease,
     driveTap,
+    sendTeleopDrive,
+    getTeleopClientId,
   } = robot;
 
   // Maze algorithm & solver state
@@ -127,27 +133,17 @@ function CockpitContent() {
   }, [autonomy, mapData, logicMazeDims]);
 
   // Placement form state for GuidedStepper
-  const [placeRow, setPlaceRow] = useState('0');
-  const [placeCol, setPlaceCol] = useState('0');
+  const [placeRow, setPlaceRow] = useState(0);
+  const [placeCol, setPlaceCol] = useState(0);
   const [placeHeading, setPlaceHeading] = useState(0);
+  const [placePicked, setPlacePicked] = useState(false);
   const [placeMsg, setPlaceMsg] = useState('');
   const [isPlacing, setIsPlacing] = useState(false);
-  const [isRecoverOpen, setIsRecoverOpen] = useState(false);
-  const [recoverStep, setRecoverStep] = useState<RecoverStep | undefined>(undefined);
-
-  // Check URL query parameters for recover modal scenario
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.location?.search) {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('recover') === '1' || params.get('recover_modal')) {
-        setIsRecoverOpen(true);
-        const reqStep = params.get('recover_step');
-        if (reqStep && ['DISARMING', 'ASK_POSITION', 'ARMING'].includes(reqStep)) {
-          setRecoverStep(reqStep as RecoverStep);
-        }
-      }
-    }
-  }, []);
+  const [mazeMsg, setMazeMsg] = useState('');
+  const [isSavingMaze, setIsSavingMaze] = useState(false);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  // The car is placed when the owner set it here or the brain restored/tracks a trusted pose.
+  const carPlaced = hasPlacedRobot || (connected && poseKnown);
 
   const handleEmergencyStop = useCallback(async () => {
     setActionError('');
@@ -172,15 +168,33 @@ function CockpitContent() {
       .catch(() => {});
   }, [gatewayBase, setActionError]);
 
+  // Horn: HornButton calls this with true at press and every 150 ms while held, false at release.
+  // Only the first failure of a press is shown, not one per repeat.
+  const hornErrorShownRef = useRef(false);
+  const handleHorn = useCallback(async (on: boolean) => {
+    try {
+      await api.postHorn(gatewayBase, on);
+      hornErrorShownRef.current = false;
+    } catch (err: any) {
+      if (on && !hornErrorShownRef.current) {
+        hornErrorShownRef.current = true;
+        setActionError(`Horn did not sound: ${err?.detail || err?.message || 'cannot reach the gateway'}`);
+      }
+    }
+  }, [gatewayBase, setActionError]);
+
   const handleDrive = useCallback(
     async (vx: number, wz: number) => {
       if (vx === 0 && wz === 0) {
         driveRelease();
+        void sendTeleopDrive(0, 0);
         return;
       }
       try {
+        // Same client_id as the TeleopController that sends the drive: a second id would hold the
+        // lease and get the controller's own drive commands refused (409).
         const res = await api.postTeleopAcquire(gatewayBase, {
-          client_id: 'mobile-client',
+          client_id: getTeleopClientId(),
           duration_ms: 1500,
         });
         if (!res.granted) {
@@ -197,20 +211,30 @@ function CockpitContent() {
       else if (wz > 0) driveTap('LEFT');
       else if (wz < 0) driveTap('RIGHT');
     },
-    [gatewayBase, driveRelease, driveTap, setActionError],
+    [gatewayBase, driveRelease, driveTap, setActionError, sendTeleopDrive, getTeleopClientId],
   );
 
   const handlePlaceRobot = useCallback(async () => {
     setIsPlacing(true);
     setPlaceMsg('');
-    const r = parseInt(placeRow, 10);
-    const c = parseInt(placeCol, 10);
-    const res = await placeRobot(r, c, placeHeading);
+    const res = await placeRobot(placeRow, placeCol, placeHeading);
     setIsPlacing(false);
     if (res.success) {
       setPlaceMsg(res.message);
     }
   }, [placeRow, placeCol, placeHeading, placeRobot]);
+
+  const handleSaveMaze = useCallback(async (cfg: MazeConfig) => {
+    setIsSavingMaze(true);
+    setMazeMsg('');
+    const res = await saveMaze(cfg);
+    setIsSavingMaze(false);
+    if (res.success) {
+      setMazeMsg(res.message);
+      setPlacePicked(false);
+      setPlaceMsg('');
+    }
+  }, [saveMaze]);
 
   // Maze Mode actions via api layer (Zero direct fetch)
   const handleMazeToggle = useCallback(async () => {
@@ -287,7 +311,7 @@ function CockpitContent() {
               ]}
             >
               <Text style={styles.connBadgeText}>
-                {connected ? 'ONLINE' : 'OFFLINE'}
+                {connected ? 'ONLINE' : discovering ? 'SEARCHING...' : 'OFFLINE'}
               </Text>
             </View>
 
@@ -303,7 +327,7 @@ function CockpitContent() {
               ]}
             >
               <Text style={styles.stateBadgeText}>
-                {telemetry.state || 'DISARMED'}
+                {carStateLabel(telemetry.state)}
               </Text>
             </View>
 
@@ -335,6 +359,7 @@ function CockpitContent() {
       </View>
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scrollView}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -400,12 +425,12 @@ function CockpitContent() {
               testID="sonar-left"
               style={[
                 styles.sonarValue,
-                connected && telemetry.leftRangeMm != null && telemetry.leftRangeMm < 150
+                connected && telemetry.leftRangeMm != null && telemetry.leftRangeMm > 0 && telemetry.leftRangeMm < 150
                   ? styles.sonarRed
                   : styles.sonarCyan,
               ]}
             >
-              {connected && telemetry.leftRangeMm != null ? telemetry.leftRangeMm : '--'} mm
+              {connected && telemetry.leftRangeMm != null && telemetry.leftRangeMm > 0 ? `${telemetry.leftRangeMm} mm` : '-- (no echo)'}
             </Text>
           </View>
 
@@ -415,12 +440,12 @@ function CockpitContent() {
               testID="sonar-front"
               style={[
                 styles.sonarValue,
-                connected && telemetry.rangeMm != null && telemetry.rangeMm < 150
+                connected && telemetry.rangeMm != null && telemetry.rangeMm > 0 && telemetry.rangeMm < 150
                   ? styles.sonarRed
                   : styles.sonarGreen,
               ]}
             >
-              {connected && telemetry.rangeMm != null ? telemetry.rangeMm : '--'} mm
+              {connected && telemetry.rangeMm != null && telemetry.rangeMm > 0 ? `${telemetry.rangeMm} mm` : '-- (no echo)'}
             </Text>
           </View>
 
@@ -430,12 +455,12 @@ function CockpitContent() {
               testID="sonar-right"
               style={[
                 styles.sonarValue,
-                connected && telemetry.rightRangeMm != null && telemetry.rightRangeMm < 150
+                connected && telemetry.rightRangeMm != null && telemetry.rightRangeMm > 0 && telemetry.rightRangeMm < 150
                   ? styles.sonarRed
                   : styles.sonarCyan,
               ]}
             >
-              {connected && telemetry.rightRangeMm != null ? telemetry.rightRangeMm : '--'} mm
+              {connected && telemetry.rightRangeMm != null && telemetry.rightRangeMm > 0 ? `${telemetry.rightRangeMm} mm` : '-- (no echo)'}
             </Text>
           </View>
         </View>
@@ -447,34 +472,38 @@ function CockpitContent() {
           robotCell={robotCell}
           selectedCell={selectedCell}
           autonomyError={autonomyError}
-          onRecoverClick={() => setIsRecoverOpen(true)}
         />
 
-        {/* Section 2: Guided Stepper (Place Robot + Arm Motors) */}
+        {/* Section 2: Guided Stepper (maze, place the car, mission) */}
         <GuidedStepper
-          isArmed={isArmed}
-          hasPlacedRobot={hasPlacedRobot}
-          currentMode={autonomy.mode}
+          hasPlacedRobot={carPlaced}
+          stage={autonomy.stage}
+          rows={effectiveMazeDims.rows}
+          cols={effectiveMazeDims.cols}
+          mazeConfig={mazeConfig}
+          onSaveMaze={handleSaveMaze}
+          isSavingMaze={isSavingMaze}
+          mazeMsg={mazeMsg}
           placeRow={placeRow}
-          setPlaceRow={setPlaceRow}
           placeCol={placeCol}
-          setPlaceCol={setPlaceCol}
           placeHeading={placeHeading}
-          setPlaceHeading={setPlaceHeading}
+          placePicked={placePicked}
+          onPick={(row, col, heading) => {
+            setPlaceRow(row);
+            setPlaceCol(col);
+            setPlaceHeading(heading);
+            setPlacePicked(true);
+          }}
+          onPlaceRobot={handlePlaceRobot}
           placeMsg={placeMsg}
           isPlacing={isPlacing}
-          isArming={false}
-          onPlaceRobot={handlePlaceRobot}
-          onArmToggle={armToggle}
-          maxRows={effectiveMazeDims.rows}
-          maxCols={effectiveMazeDims.cols}
         />
 
         {/* Section 3: Mode Cards (Escape / Scan / Manual / Autonomous A->B) */}
         <ModeCards
           currentMode={autonomy.mode}
           stage={autonomy.stage}
-          isArmed={isArmed}
+          isReady={carPlaced || isArmed}
           selectedCell={selectedCell}
           goalCell={autonomy.goal}
           scan={autonomy.scan}
@@ -483,6 +512,8 @@ function CockpitContent() {
           onAutonomousGo={() => autonomousGo()}
           onScanStart={scanStart}
           onScanStop={scanStop}
+          pendingMode={pendingMode}
+          modeSwitchNotice={modeSwitchNotice}
         />
 
         <AssistantPanel
@@ -526,8 +557,11 @@ function CockpitContent() {
           speed={robot.teleopSpeed}
           onSpeedChange={robot.setTeleopSpeed}
           keysActive={robot.keysActive}
-          disabled={autonomy.mode === 'SCAN' || ['SCANNING', 'SCAN_STOPPING', 'SCAN_PAUSED'].includes(autonomy.stage)}
+          // Locked only while a scan is actually running; a finished/failed scan (SCAN_INCOMPLETE,
+          // SCAN_COMPLETE, FAULT) leaves mode=SCAN but the gateway accepts manual drive again.
+          disabled={autonomy.stage === 'SCAN_STOPPING'}
         />
+        <HornButton onHorn={(on) => { void handleHorn(on); }} disabled={!connected} />
         {(() => {
           const telemetryBlocked = telemetry.manualBlocked ?? '';
           const blockedNoticeLive =
@@ -568,29 +602,6 @@ function CockpitContent() {
         />
       </ScrollView>
 
-      {/* Recover Modal */}
-      <RecoverModal
-        isOpen={isRecoverOpen}
-        initialStep={recoverStep}
-        onClose={() => {
-          setIsRecoverOpen(false);
-          setRecoverStep(undefined);
-        }}
-        gatewayBase={gatewayBase}
-        currentCell={robotCell}
-        maxRows={effectiveMazeDims.rows}
-        maxCols={effectiveMazeDims.cols}
-        poseKnown={poseKnown}
-        onRecoverSuccess={() => {
-          setIsRecoverOpen(false);
-          setRecoverStep(undefined);
-          setHasPlacedRobot(true);
-          setPoseKnown(true);
-        }}
-        onError={(err) => setActionError(err)}
-        onEstop={handleEmergencyStop}
-      />
-
       {/* Sticky Bottom E-STOP for Safety */}
       <TouchableOpacity
         testID="btn-estop-mobile"
@@ -611,6 +622,16 @@ const initialWindowMetrics = {
   frame: { x: 0, y: 0, width: 411, height: 914 },
   insets: { top: 32, left: 0, right: 0, bottom: 24 },
 };
+
+/** Owner decision 2026-12-09: the car is always armed, so the badge never shows ARM words. */
+export function carStateLabel(state?: string | null): string {
+  const st = (state || '').toUpperCase();
+  if (st === 'ARMED') return 'READY';
+  if (st === 'DISARMED' || st === '') return 'STARTING';
+  if (st === 'FAULT_LINK') return 'NO LINK';
+  if (st === 'FAULT_ESTOP') return 'E-STOP';
+  return st;
+}
 
 export default function App() {
   return (

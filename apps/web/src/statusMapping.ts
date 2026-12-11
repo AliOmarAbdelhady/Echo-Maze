@@ -67,6 +67,10 @@ export interface StatusInput {
   telemetryFreshness?: TelemetryFreshness;
   /** Age of the last telemetry frame in seconds (used by the stale banner). */
   telemetryAgeSeconds?: number;
+  /** Live sonar distances (mm, 0 = no echo) for the 'no maze around the car' hint. */
+  sonarMm?: SonarSnapshot | null;
+  /** True after a FAULT_LINK was cleared by DISARM, until the next ARM. */
+  postLinkDisarm?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,7 +164,23 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     },
   },
   {
+    how: 'prefix', needle: "the car's facing is unknown",
+    keys: {
+      headline: 'status.fault.positionReferenceInvalid.headline',
+      description: 'status.fault.positionReferenceInvalid.description',
+      nextAction: 'status.fault.positionReferenceInvalid.nextAction',
+    },
+  },
+  {
     how: 'prefix', needle: 'heading frame reset',
+    keys: {
+      headline: 'status.fault.positionReferenceReset.headline',
+      description: 'status.fault.positionReferenceReset.description',
+      nextAction: 'status.fault.positionReferenceReset.nextAction',
+    },
+  },
+  {
+    how: 'prefix', needle: "the car restarted",
     keys: {
       headline: 'status.fault.positionReferenceReset.headline',
       description: 'status.fault.positionReferenceReset.description',
@@ -208,7 +228,7 @@ const FAULT_REASON_MAPPINGS: Array<{ how: 'prefix' | 'contains'; needle: string;
     },
   },
   {
-    how: 'contains', needle: 'failed twice',
+    how: 'contains', needle: 'failed ',
     keys: {
       headline: 'status.fault.moveFailedTwice.headline',
       description: 'status.fault.moveFailedTwice.description',
@@ -261,6 +281,28 @@ export function describeFaultReason(reason: string, t: Translator = tEn): FaultW
   };
 }
 
+export function describeScanIncompleteReason(reason: string | null | undefined, t: Translator = tEn): string {
+  const r = (reason || '').toLowerCase();
+  if (/markov|position uncertain|disconnected|demotion|uncertain position/.test(r)) return t('status.scanIncomplete.positionReason');
+  if (/turn failed/.test(r)) return t('status.scanIncomplete.turnReason');
+  if (/front blanking|no fresh|no cell_obs|sensor/.test(r)) return t('status.scanIncomplete.sensorReason');
+  if (/blocked/.test(r)) return t('status.scanIncomplete.blockedReason');
+  return t('status.scanIncomplete.defaultReason');
+}
+
+// "No maze around the car" (2026-12-08, real car in an open room): when a scan stops or faults
+// because the robot cannot place itself, and no sonar sees anything within two maze cells, say
+// plainly that there is no maze instead of the technical localisation reason. Text only: it never
+// blocks driving. Every sensor must have measured something (> 0 = echo, 0/absent = no echo).
+export const NO_MAZE_RANGE_MM = 730; // 2 x 365 mm cell pitch (hardware/MAZE.md)
+export interface SonarSnapshot { front?: number | null; left?: number | null; right?: number | null }
+export function noMazeAroundCar(s?: SonarSnapshot | null): boolean {
+  if (!s) return false;
+  const vals = [s.front, s.left, s.right];
+  if (vals.some((v) => v === undefined)) return false;
+  return vals.every((v) => v === null || v === 0 || (typeof v === 'number' && v > NO_MAZE_RANGE_MM));
+}
+
 export function getFriendlyStatus(input: StatusInput, t: Translator = tEn): FriendlyStatus {
   const {
     robotState,
@@ -274,6 +316,8 @@ export function getFriendlyStatus(input: StatusInput, t: Translator = tEn): Frie
     selectedCell = null,
     hasPlacedRobot = false,
     scan = null,
+    sonarMm = null,
+    postLinkDisarm = false,
     telemetryFreshness = 'live',
     telemetryAgeSeconds = 0,
   } = input;
@@ -281,6 +325,30 @@ export function getFriendlyStatus(input: StatusInput, t: Translator = tEn): Frie
   const stateUpper = (robotState || 'DISARMED').toUpperCase();
   const stageUpper = (stage || 'IDLE').toUpperCase();
   const modeUpper = (mode || 'MANUAL').toUpperCase();
+
+  // 0. Auto-resume after a link drop (owner decision 2026-12-09): the brain re-arms and continues by itself.
+  //    E-STOP always wins over it.
+  if (stageUpper === 'RECONNECTING' && stateUpper !== 'FAULT_ESTOP') {
+    return {
+      severity: 'warning',
+      headline: t('status.reconnecting.headline'),
+      description: t('status.reconnecting.description'),
+      nextAction: t('status.reconnecting.nextAction'),
+      requiresRecover: false,
+      isEstopLatched: false,
+    };
+  }
+
+  if (stateUpper === 'FAULT_LINK') {
+    return {
+      severity: 'danger',
+      headline: t('status.linkFaultLatched.headline'),
+      description: t('status.linkFaultLatched.description'),
+      nextAction: t('status.linkFaultLatched.nextAction'),
+      requiresRecover: true,
+      isEstopLatched: false,
+    };
+  }
 
   // 1. Emergency Stop Latched (Highest Priority)
   if (stateUpper === 'FAULT_ESTOP' || (faultMask & 0x01) !== 0 && stateUpper !== 'ARMED') {
@@ -291,6 +359,30 @@ export function getFriendlyStatus(input: StatusInput, t: Translator = tEn): Frie
       nextAction: t('status.estopLatched.nextAction'),
       requiresRecover: true,
       isEstopLatched: true,
+    };
+  }
+
+  if (stateUpper === 'FAULT_SENSOR') {
+    return {
+      severity: 'danger',
+      headline: t('status.sensorStateFault.headline'),
+      description: t('status.sensorStateFault.description'),
+      nextAction: t('status.sensorStateFault.nextAction'),
+      requiresRecover: true,
+      isEstopLatched: false,
+    };
+  }
+
+  // 1b. Scan stopped / faulted for lack of position AND nothing within two cells: no maze here.
+  if ((stageUpper === 'SCAN_INCOMPLETE' || stageUpper === 'FAULT') && !/link/i.test(faultReason)
+      && telemetryFreshness === 'live' && noMazeAroundCar(sonarMm)) {
+    return {
+      severity: 'warning',
+      headline: t('status.noMaze.headline'),
+      description: t('status.noMaze.description'),
+      nextAction: t('status.noMaze.nextAction'),
+      requiresRecover: true,
+      isEstopLatched: false,
     };
   }
 
@@ -346,6 +438,16 @@ export function getFriendlyStatus(input: StatusInput, t: Translator = tEn): Frie
 
   // 3. Disarmed States
   if (stateUpper === 'DISARMED') {
+    if (postLinkDisarm) {
+      return {
+        severity: 'warning',
+        headline: t('status.keepStill.headline'),
+        description: t('status.keepStill.description'),
+        nextAction: t('status.keepStill.nextAction'),
+        requiresRecover: false,
+        isEstopLatched: false,
+      };
+    }
     if (stageUpper === 'SCAN_COMPLETE') {
       const walls = scan?.wall_edges ?? 0;
       return {
@@ -361,7 +463,7 @@ export function getFriendlyStatus(input: StatusInput, t: Translator = tEn): Frie
       return {
         severity: 'warning',
         headline: t('status.scanIncomplete.headline'),
-        description: scan?.reason || t('status.scanIncomplete.defaultReason'),
+        description: describeScanIncompleteReason(scan?.reason, t),
         nextAction: t('status.scanIncomplete.nextAction'),
         requiresRecover: false,
         isEstopLatched: false,
@@ -405,7 +507,7 @@ export function getFriendlyStatus(input: StatusInput, t: Translator = tEn): Frie
       return {
         severity: 'warning',
         headline: t('status.scanIncomplete.headline'),
-        description: scan?.reason || t('status.scanIncomplete.defaultReason'),
+        description: describeScanIncompleteReason(scan?.reason, t),
         nextAction: t('status.scanIncomplete.nextAction'),
         requiresRecover: false,
         isEstopLatched: false,

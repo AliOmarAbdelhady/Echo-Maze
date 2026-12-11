@@ -51,6 +51,13 @@ def _web_url_with_gateway(web_url: str, gateway_url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
+def _post_json(url: str, body=None):
+    request = urllib.request.Request(url, data=json.dumps(body or {}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(request, timeout=3) as response:
+        return json.loads(response.read() or b"null")
+
+
 def _get_json(url: str):
     with urllib.request.urlopen(url, timeout=2) as response:
         return json.loads(response.read())
@@ -186,7 +193,8 @@ def test_web_ui_bridge_controls_telemetry_maze_and_reconnect(live_stack):
         assert str(live_frame["left_range_mm"]) in page.get_by_test_id("sonar-left").text_content()
         assert str(live_frame["right_range_mm"]) in page.get_by_test_id("sonar-right").text_content()
 
-        page.get_by_role("button", name="ARM MOTORS").click()
+        assert page.get_by_test_id("btn-arm").count() == 0     # no ARM button since 2026-12-09
+        _post_json(f"{live_stack['gateway_url']}/api/arm")
         expect(page.get_by_text("ARMED", exact=True)).to_be_visible(timeout=3000)
 
         page.get_by_test_id("btn-acquire-lease").click()
@@ -207,7 +215,7 @@ def test_web_ui_bridge_controls_telemetry_maze_and_reconnect(live_stack):
             page.wait_for_timeout(50)
         assert _get_json(f"{live_stack['gateway_url']}/api/teleop/lease") is None, "teleop lease did not expire"
         expect(page.get_by_test_id("teleop-lease-status")).to_contain_text("LEASE EXPIRED")
-        page.get_by_role("button", name="DISARM MOTORS").click()
+        _post_json(f"{live_stack['gateway_url']}/api/disarm")
         expect(page.get_by_text("DISARMED", exact=True)).to_be_visible(timeout=3000)
 
         page.get_by_test_id("btn-maze-toggle").click()
@@ -217,7 +225,7 @@ def test_web_ui_bridge_controls_telemetry_maze_and_reconnect(live_stack):
         assert maze_stages.index("SPEED_RUN") < maze_stages.index("SOLVED"), f"unexpected maze stage order: {maze_stages}"
         expect(page.get_by_test_id("maze-solved-badge")).to_be_visible()
 
-        page.get_by_role("button", name="ARM MOTORS").click()
+        _post_json(f"{live_stack['gateway_url']}/api/arm")
         expect(page.get_by_text("ARMED", exact=True)).to_be_visible(timeout=3000)
         estop_frame_start = len(telemetry_frames)
         with page.expect_response("**/api/estop") as estop_response:

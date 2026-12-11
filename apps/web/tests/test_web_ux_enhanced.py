@@ -1,6 +1,6 @@
 """Tests for enhanced Web UX:
 1. Brain stage / fault_reason / robot_state -> plain-language status mapping + Details toggle
-2. Recover sequence (including E-STOP latched case: DISARM -> PLACE ROBOT -> ARM)
+2. E-STOP guidance without ARM/DISARM/Recover buttons (owner decision 2026-12-09)
 3. Disabled-reason tooltips
 4. D-pad press-and-hold and release semantics
 """
@@ -18,8 +18,8 @@ def test_status_banner_stage_and_fault_mapping(web):
     banner_msg = web.page.get_by_test_id("status-banner-msg")
     banner_next = web.page.get_by_test_id("status-banner-next")
     
-    expect(banner_title).to_contain_text("Place Robot")
-    expect(banner_msg).to_contain_text("Robot is stopped and disarmed")
+    expect(banner_title).to_contain_text("Place the car")
+    expect(banner_msg).to_contain_text("Tap the square where the car stands")
     expect(banner_next).to_contain_text("Next step:")
 
     # 2. Armed state
@@ -39,36 +39,15 @@ def test_status_banner_stage_and_fault_mapping(web):
     expect(details_content).not_to_be_visible()
 
 
-def test_recover_sequence_including_estop_latched(web):
-    """Test Recover button: when E-STOP is latched, executes DISARM -> PLACE ROBOT -> ARM."""
+def test_estop_guidance_needs_no_arm_or_recover_button(web):
+    """E-STOP stays latched; the banner says how to continue, and there is no ARM, DISARM or Recover button."""
     web.arm()
-    # Trigger E-STOP
     web.page.get_by_test_id("btn-estop").click()
     expect(web.page.get_by_test_id("robot-state-pill")).to_contain_text("FAULT_ESTOP")
-
-    # Status banner must explicitly state: "Emergency stop is on. Press Recover to continue."
-    banner_msg = web.page.get_by_test_id("status-banner-msg")
-    expect(banner_msg).to_contain_text("Emergency stop is on. Press Recover to continue.")
-
-    # Recover button must be visible
-    recover_btn = web.page.get_by_test_id("btn-recover")
-    expect(recover_btn).to_be_visible()
-    recover_btn.click()
-
-    # Recover modal appears
-    modal = web.page.get_by_test_id("recover-modal")
-    expect(modal).to_be_visible()
-
-    # Step 1 (DISARM) executes automatically, then confirms location
-    confirm_btn = web.page.get_by_test_id("recover-confirm-btn")
-    expect(confirm_btn).to_be_visible(timeout=5000)
-
-    # Click confirm -> triggers realign -> arm
-    confirm_btn.click()
-
-    # Modal completes and robot transitions back to ARMED
-    expect(web.page.get_by_test_id("robot-state-pill")).to_contain_text("ARMED", timeout=6000)
-    expect(web.page.get_by_test_id("status-banner-title")).to_contain_text("Ready — Choose a Mode")
+    expect(web.page.get_by_test_id("status-banner-msg")).to_contain_text("Emergency stop is on. The motors are off.")
+    expect(web.page.get_by_test_id("status-banner-next")).to_contain_text("Tap a mission to continue from here")
+    for gone in ("btn-arm", "recover-modal"):
+        expect(web.page.get_by_test_id(gone)).to_have_count(0)
 
 
 def test_disabled_reason_tooltips(web):
@@ -79,8 +58,8 @@ def test_disabled_reason_tooltips(web):
     manual_btn = web.page.get_by_test_id("btn-manual")
 
     expect(autonomous_btn).to_have_attribute("title", "Pick a target cell on the map first")
-    expect(escape_btn).to_have_attribute("title", "Arm motors first (Step 2)")
-    expect(manual_btn).to_have_attribute("title", "Arm motors first (Step 2)")
+    expect(escape_btn).to_have_attribute("title", "Place the car first (Step 2)")
+    expect(manual_btn).to_have_attribute("title", "Place the car first (Step 2)")
 
     # When armed:
     web.arm()

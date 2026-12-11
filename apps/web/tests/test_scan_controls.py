@@ -98,7 +98,7 @@ def test_scan_start_pause_resume_and_complete(live_stack):
         expect(title).to_contain_text("Scan complete")
         expect(page.get_by_test_id("status-banner-msg")).to_contain_text("6 walls")
         assert calls == [{"mode": "SCAN"}, "stop", {"mode": "SCAN"}]
-        for name in ("btn-escape", "btn-autonomous", "btn-manual", "btn-arm", "btn-estop"):
+        for name in ("btn-escape", "btn-autonomous", "btn-manual", "btn-estop"):
             expect(page.get_by_test_id(name)).to_be_visible()
         browser.close()
 

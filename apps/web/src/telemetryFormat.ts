@@ -103,7 +103,7 @@ export interface FormattedSonar {
 }
 
 export function formatSonar(
-  prefix: 'F' | 'L' | 'R',
+  prefix: string, // 'FRONT' | 'LEFT' | 'RIGHT' (full words: a lone F/L/R was hard to read)
   rangeMm: number | undefined,
   freshness: TelemetryFreshness,
   ageSeconds: number = 0,

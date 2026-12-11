@@ -52,7 +52,7 @@ class FakeUiRosNode:
         if self.fw_state != "DISARMED":
             return _Fut(False, f"realign refused: robot state is {self.fw_state}; DISARM first, then place the robot")
         self.realigns.append((row, col, heading))
-        return _Fut(True, f"placed at ({row},{col}); ARM now")
+        return _Fut(True, f"placed at ({row},{col}); pick a mission")
 
     # The legacy /ws/maze toggle: the real brain would publish /maze/state; this fixture reuses the server's own
     # standalone progression coroutine so the legacy cockpit test keeps its SPEED_RUN -> SOLVED expectations.

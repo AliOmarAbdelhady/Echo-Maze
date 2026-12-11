@@ -4,6 +4,8 @@ export interface TiltDriveConfig {
   deadZoneDeg: number;
   maxAngleDeg: number;
   expo: number;
+  /** Smallest speed the motors actually move at (deadband compensation): any tilt past the dead zone starts here. */
+  vmin: number;
   vmax: number;
   vrev: number;
   wmax: number;
@@ -22,11 +24,32 @@ export function anglesFromGravity(ax: number, ay: number, az: number): TiltAngle
 
 /**
  * Gravity (m/s², Android raw convention: flat on the table = z +9.81, upright portrait = y +9.81) from an expo-sensors event.
- * expo-sensors 14 on Android: DeviceMotion.accelerationIncludingGravity = raw - 2*gravity, i.e. the iOS convention with every
- * axis NEGATED (flat = z -9.81), in m/s². Accelerometer = raw / g (Android convention, in g). `acceleration` (gravity removed)
- * carries no tilt and is never used. Returns null when no gravity-bearing reading is present.
+ *
+ * DeviceMotion: PREFERS `rotation` - Android's fused TYPE_ROTATION_VECTOR (gyro + accel), which is smooth and is not
+ * disturbed by hand movement. Android's motion-sensor guide recommends the rotation vector for games/tilt control:
+ * https://developer.android.com/develop/sensors-and-location/sensors/sensors_motion . expo-sensors 58.0.5
+ * (DeviceMotionModule.kt) sends rotation = { alpha: -azimuth, beta: -pitch, gamma: roll } from
+ * SensorManager.getOrientation (radians). The device-frame "up" vector is the rotation matrix's third row
+ * (R[6], R[7], R[8]) and getOrientation gives pitch = asin(-R[7]), roll = atan2(-R[6], R[8]), so:
+ *   x = -cos(beta) sin(gamma),  y = sin(beta),  z = cos(beta) cos(gamma)   (times g).
+ * Fallback (no rotation sensor): accelerationIncludingGravity = raw - 2*gravity, i.e. every axis negated (flat = z -9.81).
+ * Accelerometer source = raw / g (Android convention, in g). `acceleration` (gravity removed) carries no tilt.
  */
 export function gravityFromExpoEvent(event: any, source: 'deviceMotion' | 'accelerometer'): Acceleration | null {
+  if (source === 'deviceMotion') {
+    const r = event?.rotation;
+    if (r && Number.isFinite(r.beta) && Number.isFinite(r.gamma)) {
+      const g = 9.80665, b = r.beta, c = r.gamma;
+      return { x: -Math.cos(b) * Math.sin(c) * g, y: Math.sin(b) * g, z: Math.cos(b) * Math.cos(c) * g };
+    }
+  }
+  const v = source === 'deviceMotion' ? event?.accelerationIncludingGravity : event;
+  if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z)) return null;
+  return source === 'deviceMotion' ? { x: -v.x, y: -v.y, z: -v.z } : { x: v.x * 9.80665, y: v.y * 9.80665, z: v.z * 9.80665 };
+}
+
+/** Raw (gravity + hand motion) acceleration in m/s², Android convention - used only for the panic-shake detector. */
+export function rawAccelFromExpoEvent(event: any, source: 'deviceMotion' | 'accelerometer'): Acceleration | null {
   const v = source === 'deviceMotion' ? event?.accelerationIncludingGravity : event;
   if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z)) return null;
   return source === 'deviceMotion' ? { x: -v.x, y: -v.y, z: -v.z } : { x: v.x * 9.80665, y: v.y * 9.80665, z: v.z * 9.80665 };
@@ -41,9 +64,13 @@ export function emaFilter<T extends number | TiltAngles>(prev: T | null | undefi
 }
 
 export const DEFAULT_TILT_CONFIG: TiltDriveConfig = {
-  deadZoneDeg: 8, maxAngleDeg: 35, expo: 0.35,
-  // Same request units as TeleopController: m/s and rad/s. D-pad defaults to 0.5 m/s; turn is 0.5*3=1.5 rad/s.
-  vmax: 0.5, vrev: 0.18, wmax: 1.5, pivotCap: 0.5,
+  deadZoneDeg: 6, maxAngleDeg: 30, expo: 0.35,
+  // Request units = TeleopController: m/s and rad/s; the gateway maps 0.5 m/s -> PWM 255 (TELEOP_FULL_SCALE_MPS).
+  // Deadband compensation (real car, 2026-12-08): the TT gear motors on the L298N do not start below ~PWM 110-120,
+  // so a straight tilt starts at vmin 0.24 m/s (~PWM 122) and rises to vmax, instead of creeping up from 0 and
+  // sitting still until a large tilt. vrev was 0.18 (~PWM 92): reverse could never move the real car.
+  // Ref: joystick-to-PWM deadband mapping, https://web.cecs.pdx.edu/~gerry/class/ME491/pdf/joystick_motor_control.pdf
+  vmin: 0.24, vmax: 0.5, vrev: 0.36, wmax: 1.5, pivotCap: 0.5,
 };
 
 function axis(value: number, config: TiltDriveConfig): number {
@@ -63,7 +90,9 @@ export function computeTiltDrive(
   if (!isDeadmanHeld || !angles || !Number.isFinite(angles.pitchDeg) || !Number.isFinite(angles.rollDeg)) return { vx: 0, wz: 0, active: false };
   const pitch = axis(angles.pitchDeg - zeroOffset.pitchDeg, config);
   const roll = axis(angles.rollDeg - zeroOffset.rollDeg, config);
-  let vx = pitch >= 0 ? pitch * config.vmax : pitch * config.vrev;
+  // Past the dead zone, speed starts at the motors' start threshold (vmin) and scales up to the cap.
+  const lift = (p: number, cap: number) => (p === 0 ? 0 : Math.sign(p) * (Math.min(config.vmin, cap) + (cap - Math.min(config.vmin, cap)) * Math.abs(p)));
+  let vx = pitch >= 0 ? lift(pitch, config.vmax) : lift(pitch, config.vrev);
   let wz = -roll * config.wmax || 0;   // never -0 (Object.is(-0, 0) is false)
   // A pure sideways lean pivots in place at no more than half normal turn rate.
   if (pitch === 0 && roll !== 0) wz = Math.sign(wz) * Math.min(Math.abs(wz), config.wmax * config.pivotCap);

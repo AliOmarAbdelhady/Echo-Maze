@@ -17,7 +17,8 @@ from test_web_cockpit_e2e import live_stack  # noqa: F401  (pytest fixture re-ex
 class Page:
     """Browser page + captured telemetry frames and /ws/teleop POSTs."""
 
-    def __init__(self, pw, url):
+    def __init__(self, pw, url, gateway=None):
+        self.gateway = gateway
         self.browser = pw.chromium.launch(headless=True)
         self.page = self.browser.new_page(viewport={"width": 1366, "height": 900})
         self.frames: list[dict] = []
@@ -55,7 +56,8 @@ class Page:
         raise AssertionError(f"timeout waiting for {msg}; last frame={self.frames[-1] if self.frames else None}")
 
     def arm(self):
-        self.page.get_by_role("button", name="ARM MOTORS", exact=True).click()
+        """No ARM button since 2026-12-09 (missions arm the car); tests arm through the gateway API."""
+        _post(self.gateway, "/api/arm")
         expect(self.page.get_by_text("ARMED", exact=True)).to_be_visible(timeout=3000)
 
     def close(self):
@@ -80,7 +82,7 @@ def web(live_stack):  # noqa: F811
     _post(base, "/api/autonomy/start", {"mode": "MANUAL"})
     _post(base, "/api/disarm")
     with sync_playwright() as pw:
-        w = Page(pw, live_stack["web_url"])
+        w = Page(pw, live_stack["web_url"], base)
         w.page.mouse.click(5, 5)  # focus the page body (not an input)
         yield w
         w.close()
@@ -261,19 +263,20 @@ def test_maze_toggle_network_failure_rolls_back_and_shows_error(web):
 
 
 def test_place_robot_panel_posts_realign_and_shows_result(web):
-    """Place robot step (shown before ARM): cell + facing go to POST /api/brain/realign."""
+    """Tap-to-place: tap a square, tap again to turn the car; cell + facing go to POST /api/brain/realign."""
     seen = []
 
     def handle(route):
         seen.append(json.loads(route.request.post_data or "{}"))
         route.fulfill(status=200, content_type="application/json",
-                      body=json.dumps({"status": "OK", "message": "placed at (2,1) facing S; ARM now"}))
+                      body=json.dumps({"status": "OK", "message": "placed at (2,1) facing S; pick a mission"}))
 
     web.page.route("**/api/brain/realign", handle)
     expect(web.page.get_by_test_id("place-robot")).to_be_visible()
-    web.page.get_by_test_id("place-row").fill("2")
-    web.page.get_by_test_id("place-col").fill("1")
-    web.page.get_by_test_id("place-heading").select_option("2")
+    expect(web.page.get_by_test_id("btn-place-robot")).to_be_disabled()   # nothing tapped yet
+    for _ in range(3):                                   # pick (facing N), then N -> E -> S
+        web.page.get_by_test_id("place-cell-2-1").click()
+    expect(web.page.get_by_test_id("place-cell-2-1")).to_have_text("↓")
     web.page.get_by_test_id("btn-place-robot").click()
     expect(web.page.get_by_test_id("place-robot-msg")).to_contain_text("placed at (2,1) facing S")
     assert seen == [{"start_row": 2, "start_col": 1, "start_heading": 2}]
@@ -281,6 +284,7 @@ def test_place_robot_panel_posts_realign_and_shows_result(web):
 
 
 def test_place_robot_refusal_and_network_failure_are_surfaced(web):
+    web.page.get_by_test_id("place-cell-0-0").click()
     web.page.route("**/api/brain/realign", lambda r: r.fulfill(
         status=409, content_type="application/json", body=json.dumps({"detail": "realign refused: robot is ARMED; DISARM first"})))
     web.page.get_by_test_id("btn-place-robot").click()
@@ -293,10 +297,11 @@ def test_place_robot_refusal_and_network_failure_are_surfaced(web):
     web.page.unroute("**/api/brain/realign")
 
 
-def test_place_robot_panel_is_hidden_while_armed(web):
-    expect(web.page.get_by_test_id("place-robot")).to_be_visible()   # disarmed: the step is offered before ARM
+def test_place_robot_panel_stays_available_while_armed(web):
+    """The gateway stops and disarms the car before placing it, so the grid is always offered."""
     web.arm()
-    expect(web.page.get_by_test_id("place-robot")).to_have_count(0)  # armed: realign would be refused
+    expect(web.page.get_by_test_id("place-robot")).to_be_visible()
+    expect(web.page.get_by_test_id("btn-arm")).to_have_count(0)
 
 
 def test_a_to_b_refusal_is_announced_after_previous_arrival(web):

@@ -8,12 +8,29 @@ import { StatusBanner } from '../../src/components/StatusBanner';
 import { Dpad } from '../../src/components/Dpad';
 import { MapLegend } from '../../src/components/MapLegend';
 import { AdvancedDrawer } from '../../src/components/AdvancedDrawer';
-import { RecoverModal } from '../../src/components/RecoverModal';
 import { MazeMap } from '../../src/components/MazeMap';
 import { theme } from '../../src/theme';
 
 describe('MOBILE-UI Component Suite', () => {
   describe('ModeCards', () => {
+    it('shows scan preemption progress and locks duplicate mode taps only while request is pending', () => {
+      const onEscape = jest.fn();
+      const screen = render(
+        <ModeCards
+          currentMode="SCAN"
+          stage="SCANNING"
+          isReady={true}
+          selectedCell={{ row: 1, col: 2 }}
+          onEscape={onEscape}
+          onManual={jest.fn()}
+          onAutonomousGo={jest.fn()}
+          pendingMode="ESCAPE"
+        />,
+      );
+      expect(screen.getByText('Stopping scan, then starting escape...')).toBeTruthy();
+      fireEvent.press(screen.getByLabelText('ESCAPE'));
+      expect(onEscape).not.toHaveBeenCalled();
+    });
     it('renders all four mode cards including Scan the maze', () => {
       const onEscape = jest.fn();
       const onManual = jest.fn();
@@ -24,7 +41,7 @@ describe('MOBILE-UI Component Suite', () => {
       const screen = render(
         <ModeCards
           currentMode="MANUAL"
-          isArmed={true}
+          isReady={true}
           selectedCell={{ row: 3, col: 4 }}
           onEscape={onEscape}
           onManual={onManual}
@@ -52,7 +69,7 @@ describe('MOBILE-UI Component Suite', () => {
         <ModeCards
           currentMode="MANUAL"
           stage="IDLE"
-          isArmed={true}
+          isReady={true}
           selectedCell={null}
           onEscape={jest.fn()}
           onManual={jest.fn()}
@@ -84,7 +101,7 @@ describe('MOBILE-UI Component Suite', () => {
         <ModeCards
           currentMode="SCAN"
           stage="SCANNING"
-          isArmed={true}
+          isReady={true}
           selectedCell={null}
           scan={{
             coverage_pct: 40,
@@ -125,7 +142,7 @@ describe('MOBILE-UI Component Suite', () => {
         <ModeCards
           currentMode="SCAN"
           stage="SCAN_STOPPING"
-          isArmed={true}
+          isReady={true}
           selectedCell={null}
           onEscape={jest.fn()}
           onManual={jest.fn()}
@@ -151,7 +168,7 @@ describe('MOBILE-UI Component Suite', () => {
         <ModeCards
           currentMode="SCAN"
           stage="SCAN_PAUSED"
-          isArmed={true}
+          isReady={true}
           selectedCell={null}
           scan={{
             coverage_pct: 40,
@@ -187,7 +204,7 @@ describe('MOBILE-UI Component Suite', () => {
         <ModeCards
           currentMode="MANUAL"
           stage="IDLE"
-          isArmed={false}
+          isReady={false}
           selectedCell={null}
           onEscape={jest.fn()}
           onManual={jest.fn()}
@@ -208,7 +225,7 @@ describe('MOBILE-UI Component Suite', () => {
         <ModeCards
           currentMode="SCAN"
           stage="SCAN_PAUSED"
-          isArmed={true}
+          isReady={true}
           selectedCell={null}
           scan={{
             coverage_pct: 40,
@@ -243,7 +260,7 @@ describe('MOBILE-UI Component Suite', () => {
       const screen = render(
         <ModeCards
           currentMode="MANUAL"
-          isArmed={true}
+          isReady={true}
           selectedCell={{ row: 3, col: 4 }}
           onEscape={onEscape}
           onManual={onManual}
@@ -265,12 +282,12 @@ describe('MOBILE-UI Component Suite', () => {
       expect(onAuto).toHaveBeenCalledTimes(1);
     });
 
-    it('disables Autonomous button when no cell is selected', () => {
+    it('keeps Go to cell available when no cell is selected so it can give inline guidance', () => {
       const onAuto = jest.fn();
       const screen = render(
         <ModeCards
           currentMode="MANUAL"
-          isArmed={true}
+          isReady={true}
           selectedCell={null}
           onEscape={jest.fn()}
           onManual={jest.fn()}
@@ -279,75 +296,79 @@ describe('MOBILE-UI Component Suite', () => {
       );
 
       const btn = screen.getByLabelText('AUTONOMOUS');
-      expect(btn.props.accessibilityState.disabled).toBe(true);
+      expect(btn.props.accessibilityState.disabled).toBe(false);
       fireEvent.press(btn);
-      expect(onAuto).not.toHaveBeenCalled();
+      expect(onAuto).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe('GuidedStepper', () => {
-    it('renders all 3 steps and place robot form when disarmed', () => {
-      const setRow = jest.fn();
-      const setCol = jest.fn();
-      const setHeading = jest.fn();
-      const onPlace = jest.fn();
-      const onArm = jest.fn();
+  describe('GuidedStepper (owner setup 2026-12-09: maze size, tap-to-place, no ARM)', () => {
+    const base = {
+      hasPlacedRobot: false,
+      stage: 'IDLE',
+      rows: 4,
+      cols: 3,
+      mazeConfig: { rows: 4, cols: 3, inner_mm: 350, wall_mm: 15 },
+      isSavingMaze: false,
+      mazeMsg: '',
+      placeRow: 0,
+      placeCol: 0,
+      placeHeading: 0,
+      placePicked: false,
+      placeMsg: '',
+      isPlacing: false,
+    };
 
-      const screen = render(
-        <GuidedStepper
-          hasPlacedRobot={false}
-          isArmed={false}
-          currentMode="MANUAL"
-          placeRow="1"
-          setPlaceRow={setRow}
-          placeCol="2"
-          setPlaceCol={setCol}
-          placeHeading={0}
-          setPlaceHeading={setHeading}
-          onPlaceRobot={onPlace}
-          placeMsg="Placed OK"
-          isPlacing={false}
-          onArmToggle={onArm}
-        />,
-      );
-
+    it('shows an empty rows x cols grid with no ARM step or button', () => {
+      const screen = render(<GuidedStepper {...base} onSaveMaze={jest.fn()} onPick={jest.fn()} onPlaceRobot={jest.fn()} />);
+      expect(screen.getByTestId('step-maze')).toBeTruthy();
       expect(screen.getByTestId('step-place-robot')).toBeTruthy();
-      expect(screen.getByTestId('step-arm-motors')).toBeTruthy();
       expect(screen.getByTestId('step-choose-mode')).toBeTruthy();
-      expect(screen.getByTestId('place-robot')).toBeTruthy();
+      expect(screen.queryByTestId('step-arm-motors')).toBeNull();
+      expect(screen.queryByTestId('btn-arm')).toBeNull();
+      expect(screen.getByTestId('place-cell-3-2')).toBeTruthy();
+      expect(screen.queryByTestId('place-cell-4-0')).toBeNull();
+      expect(screen.queryByTestId('place-cell-0-3')).toBeNull();
+      expect(screen.getByTestId('btn-place-robot').props.accessibilityState.disabled).toBe(true);
+    });
 
-      fireEvent.changeText(screen.getByLabelText('Place row'), '3');
-      expect(setRow).toHaveBeenCalledWith('3');
+    it('first tap picks a square, the next tap on it turns the car clockwise', () => {
+      const onPick = jest.fn();
+      const screen = render(<GuidedStepper {...base} onSaveMaze={jest.fn()} onPick={onPick} onPlaceRobot={jest.fn()} />);
+      fireEvent.press(screen.getByTestId('place-cell-2-1'));
+      expect(onPick).toHaveBeenLastCalledWith(2, 1, 0);
+      screen.rerender(<GuidedStepper {...base} placeRow={2} placeCol={1} placePicked onSaveMaze={jest.fn()} onPick={onPick} onPlaceRobot={jest.fn()} />);
+      fireEvent.press(screen.getByTestId('place-cell-2-1'));
+      expect(onPick).toHaveBeenLastCalledWith(2, 1, 1);
+      expect(screen.getByTestId('place-summary').props.children).toBe('Row 2, column 1, facing North');
+    });
 
-      fireEvent.press(screen.getByLabelText('Facing S'));
-      expect(setHeading).toHaveBeenCalledWith(2);
-
-      fireEvent.press(screen.getByLabelText('PLACE ROBOT'));
-      expect(onPlace).toHaveBeenCalled();
-
+    it('SET CAR HERE places the picked square', () => {
+      const onPlace = jest.fn();
+      const screen = render(
+        <GuidedStepper {...base} placeRow={1} placeCol={2} placeHeading={2} placePicked placeMsg="Placed OK"
+          onSaveMaze={jest.fn()} onPick={jest.fn()} onPlaceRobot={onPlace} />,
+      );
+      fireEvent.press(screen.getByTestId('btn-place-robot'));
+      expect(onPlace).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('place-robot-msg').props.children).toBe('Placed OK');
     });
 
-    it('hides place robot interactive panel when ARMED', () => {
-      const screen = render(
-        <GuidedStepper
-          hasPlacedRobot={true}
-          isArmed={true}
-          currentMode="MANUAL"
-          placeRow="0"
-          setPlaceRow={jest.fn()}
-          placeCol="0"
-          setPlaceCol={jest.fn()}
-          placeHeading={0}
-          setPlaceHeading={jest.fn()}
-          onPlaceRobot={jest.fn()}
-          placeMsg=""
-          isPlacing={false}
-          onArmToggle={jest.fn()}
-        />,
-      );
+    it('maze form: presets and cell size are saved together; bad values cannot be saved', () => {
+      const onSave = jest.fn();
+      const screen = render(<GuidedStepper {...base} onSaveMaze={onSave} onPick={jest.fn()} onPlaceRobot={jest.fn()} />);
+      fireEvent.press(screen.getByTestId('maze-preset-6'));
+      fireEvent.changeText(screen.getByTestId('maze-inner'), '400');
+      fireEvent.changeText(screen.getByTestId('maze-wall'), '12');
+      fireEvent.press(screen.getByTestId('btn-save-maze'));
+      expect(onSave).toHaveBeenCalledWith({ rows: 6, cols: 6, inner_mm: 400, wall_mm: 12 });
+      fireEvent.changeText(screen.getByTestId('maze-inner'), '200');
+      expect(screen.getByTestId('btn-save-maze').props.accessibilityState?.disabled ?? screen.getByTestId('btn-save-maze').props.disabled).toBe(true);
+    });
 
-      expect(screen.queryByTestId('place-robot')).toBeNull();
+    it('maze cannot be changed during a mission', () => {
+      const screen = render(<GuidedStepper {...base} stage="SCANNING" onSaveMaze={jest.fn()} onPick={jest.fn()} onPlaceRobot={jest.fn()} />);
+      expect(screen.getByTestId('btn-save-maze').props.accessibilityState.disabled).toBe(true);
     });
   });
 
@@ -380,7 +401,6 @@ describe('MOBILE-UI Component Suite', () => {
           robotCell={{ row: 2, col: 3, heading: 0, label: 'N', inside: true }}
           selectedCell={null}
           autonomyError=""
-          onRecoverClick={jest.fn()}
         />,
       );
 
@@ -418,7 +438,6 @@ describe('MOBILE-UI Component Suite', () => {
           robotCell={{ row: 2, col: 3, heading: 0, label: 'N', inside: true }}
           selectedCell={null}
           autonomyError=""
-          onRecoverClick={jest.fn()}
         />,
       );
 
@@ -458,7 +477,6 @@ describe('MOBILE-UI Component Suite', () => {
           robotCell={{ row: 1, col: 2, heading: 2, label: 'S', inside: true }}
           selectedCell={null}
           autonomyError=""
-          onRecoverClick={jest.fn()}
         />,
       );
 
@@ -469,7 +487,6 @@ describe('MOBILE-UI Component Suite', () => {
     });
 
     it('renders severity, headline, next step and recover button when needed', () => {
-      const onRecover = jest.fn();
       const screen = render(
         <StatusBanner
           status={{
@@ -489,15 +506,12 @@ describe('MOBILE-UI Component Suite', () => {
           robotCell={{ row: 1, col: 2, heading: 0, label: 'N', inside: true }}
           selectedCell={{ row: 4, col: 5 }}
           autonomyError="Custom error"
-          onRecoverClick={onRecover}
         />,
       );
 
       expect(screen.getByTestId('status-banner-title').props.children).toBe('Emergency Stop Active');
       expect(screen.getByTestId('status-banner-msg').props.children).toBe('Emergency stop is on. Press Recover to continue.');
-      expect(screen.getByTestId('btn-recover')).toBeTruthy();
-      fireEvent.press(screen.getByTestId('btn-recover'));
-      expect(onRecover).toHaveBeenCalled();
+      expect(screen.queryByTestId('btn-recover')).toBeNull();    // owner decision 2026-12-09: no Recover button
 
       expect(screen.getByTestId('autonomy-error').props.children).toBe('Custom error');
     });
@@ -522,7 +536,6 @@ describe('MOBILE-UI Component Suite', () => {
           robotCell={{ row: 0, col: 7, heading: 1, label: 'E', inside: true }}
           selectedCell={null}
           autonomyError=""
-          onRecoverClick={jest.fn()}
         />,
       );
 
@@ -868,311 +881,6 @@ describe('MOBILE-UI Component Suite', () => {
     });
   });
 
-  describe('RecoverModal', () => {
-    it('executes 3-step recovery flow with prefilled position, sim pose and retry', async () => {
-      const originalFetch = globalThis.fetch;
-      const calls: string[] = [];
-
-      (globalThis.fetch as jest.Mock) = jest.fn().mockImplementation(async (url: string, options?: any) => {
-        const u = String(url);
-        calls.push(u);
-
-        if (u.endsWith('/api/disarm')) {
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        if (u.endsWith('/api/status')) {
-          return { ok: true, status: 200, json: async () => ({ robot_state: 'DISARMED', state: 'DISARMED' }) };
-        }
-        if (u.endsWith('/api/sim/pose')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ available: true, row: 2, col: 3, heading: 1, heading_label: 'East' }),
-          };
-        }
-        if (u.endsWith('/api/brain/realign')) {
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        if (u.endsWith('/api/arm')) {
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        return { ok: true, status: 200, json: async () => ({}) };
-      });
-
-      const onRecoverSuccess = jest.fn();
-      const screen = render(
-        <RecoverModal
-          isOpen={true}
-          onClose={jest.fn()}
-          gatewayBase="http://echomaze.local:8080"
-          currentCell={{ row: 1, col: 1, heading: 0 }}
-          maxRows={8}
-          maxCols={8}
-          onRecoverSuccess={onRecoverSuccess}
-          onError={jest.fn()}
-        />,
-      );
-
-      // Wait for Disarm step to complete and transition to ASK_POSITION
-      await waitFor(() => expect(screen.getByTestId('recover-use-sim-pos')).toBeTruthy());
-
-      // Use simulator position
-      fireEvent.press(screen.getByTestId('recover-use-sim-pos'));
-      expect(screen.getByTestId('recover-row').props.value).toBe('2');
-      expect(screen.getByTestId('recover-col').props.value).toBe('3');
-
-      // Check mismatch warning triggered when differing from currentCell (1,1)
-      fireEvent.press(screen.getByTestId('recover-confirm-btn'));
-      await waitFor(() => expect(screen.getByTestId('recover-mismatch-warning')).toBeTruthy());
-
-      // Confirm mismatch
-      fireEvent.press(screen.getByTestId('recover-confirm-btn'));
-
-      globalThis.fetch = originalFetch;
-    });
-    it('drives the Recover modal through recoverFlow with mocked ARM failure -> retry -> success', async () => {
-      const originalFetch = globalThis.fetch;
-      let armAttempts = 0;
-      let disarmPolls = 0;
-      let armedPolls = 0;
-
-      (globalThis.fetch as jest.Mock) = jest.fn().mockImplementation(async (url: string, options?: any) => {
-        const u = String(url);
-
-        if (u.endsWith('/api/disarm')) {
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        if (u.endsWith('/api/status')) {
-          // If we have not successfully armed yet, return DISARMED
-          if (armAttempts < 2) {
-            disarmPolls++;
-            return { ok: true, status: 200, json: async () => ({ state: 'DISARMED', robot_state: 'DISARMED' }) };
-          }
-          // After attempt 2 succeeded, return ARMED
-          armedPolls++;
-          return { ok: true, status: 200, json: async () => ({ state: 'ARMED', robot_state: 'ARMED' }) };
-        }
-        if (u.endsWith('/api/sim/pose')) {
-          return { ok: true, status: 200, json: async () => ({ available: false }) };
-        }
-        if (u.endsWith('/api/brain/realign')) {
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        if (u.endsWith('/api/arm')) {
-          armAttempts++;
-          if (armAttempts === 1) {
-            // Attempt 1 fails: interlock active
-            return { ok: false, status: 409, json: async () => ({ detail: 'Arm rejected: interlock active' }) };
-          }
-          // Attempt 2 succeeds
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        return { ok: true, status: 200, json: async () => ({}) };
-      });
-
-      const onRecoverSuccess = jest.fn();
-      const onError = jest.fn();
-
-      const screen = render(
-        <RecoverModal
-          isOpen={true}
-          onClose={jest.fn()}
-          gatewayBase="http://echomaze.local:8080"
-          currentCell={{ row: 0, col: 0, heading: 0 }}
-          maxRows={8}
-          maxCols={8}
-          onRecoverSuccess={onRecoverSuccess}
-          onError={onError}
-        />,
-      );
-
-      // Verify recover-panel testID is present
-      expect(screen.getByTestId('recover-panel')).toBeTruthy();
-
-      // Wait for Disarm step to complete and transition to ASK_POSITION
-      await waitFor(() => expect(screen.getByTestId('recover-confirm-btn')).toBeTruthy());
-
-      // Confirm placement coordinates (0, 0 matches currentCell so no mismatch popup)
-      fireEvent.press(screen.getByTestId('recover-confirm-btn'));
-
-      // Verify attempt 1 failure triggered retry notice in status message
-      await waitFor(() => {
-        const msg = screen.queryByTestId('recover-status-msg');
-        expect(msg?.props?.children).toContain('Arm not accepted yet (attempt 1/5');
-      });
-
-      // Verify bounded retry proceeded to attempt 2 and succeeded
-      await waitFor(() => {
-        expect(armAttempts).toBe(2);
-        expect(onRecoverSuccess).toHaveBeenCalled();
-      });
-
-      globalThis.fetch = originalFetch;
-    });
-
-    it('when poseKnown=false: opens empty with notice, keeps sim button, disables confirm until entry', async () => {
-      const originalFetch = globalThis.fetch;
-      (globalThis.fetch as jest.Mock) = jest.fn().mockImplementation(async (url: string) => {
-        const u = String(url);
-        if (u.endsWith('/api/disarm')) {
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        if (u.endsWith('/api/status')) {
-          return { ok: true, status: 200, json: async () => ({ robot_state: 'DISARMED', state: 'DISARMED' }) };
-        }
-        if (u.endsWith('/api/sim/pose')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ available: true, row: 2, col: 1, heading: 0, heading_label: 'North' }),
-          };
-        }
-        return { ok: true, status: 200, json: async () => ({}) };
-      });
-
-      const onRecoverSuccess = jest.fn();
-      const screen = render(
-        <RecoverModal
-          isOpen={true}
-          onClose={jest.fn()}
-          gatewayBase="http://echomaze.local:8080"
-          currentCell={{ row: 0, col: 0, heading: 0 }}
-          maxRows={8}
-          maxCols={8}
-          poseKnown={false}
-          onRecoverSuccess={onRecoverSuccess}
-          onError={jest.fn()}
-        />,
-      );
-
-      // Wait for Disarm step to complete and transition to ASK_POSITION
-      await waitFor(() => expect(screen.getByTestId('recover-confirm-btn')).toBeTruthy());
-
-      // 1. Notice is displayed
-      const notice = screen.getByTestId('recover-pose-unknown');
-      expect(notice).toBeTruthy();
-      expect(notice.props.children).toBe(
-        'Position unknown after manual driving: enter where the car really is',
-      );
-
-      // 2. Row and Col inputs open empty (testID recover-row-empty / recover-col-empty)
-      const rowEmpty = screen.getByTestId('recover-row-empty');
-      const colEmpty = screen.getByTestId('recover-col-empty');
-      expect(rowEmpty.props.value).toBe('');
-      expect(colEmpty.props.value).toBe('');
-
-      // 3. Confirm button is disabled
-      const confirmBtn = screen.getByTestId('recover-confirm-btn');
-      expect(confirmBtn.props.disabled || confirmBtn.props.accessibilityState?.disabled).toBe(true);
-
-      // 4. Typing into empty inputs sets entered=true and enables confirm
-      fireEvent.changeText(rowEmpty, '3');
-      fireEvent.changeText(colEmpty, '4');
-      await waitFor(() => {
-        expect(screen.getByTestId('recover-row').props.value).toBe('3');
-        expect(screen.getByTestId('recover-col').props.value).toBe('4');
-        expect(screen.getByTestId('recover-confirm-btn').props.accessibilityState?.disabled).toBe(false);
-      });
-
-      globalThis.fetch = originalFetch;
-    });
-
-    it('when poseKnown=false: Use simulator position populates fields and confirms in 1 click without mismatch warning', async () => {
-      const originalFetch = globalThis.fetch;
-      const realigns: any[] = [];
-      let isArmed = false;
-
-      (globalThis.fetch as jest.Mock) = jest.fn().mockImplementation(async (url: string, init?: any) => {
-        const u = String(url);
-        if (u.endsWith('/api/disarm')) {
-          isArmed = false;
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        if (u.endsWith('/api/status')) {
-          const s = isArmed ? 'ARMED' : 'DISARMED';
-          return { ok: true, status: 200, json: async () => ({ robot_state: s, state: s }) };
-        }
-        if (u.endsWith('/api/sim/pose')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ available: true, row: 2, col: 1, heading: 0, heading_label: 'North' }),
-          };
-        }
-        if (u.endsWith('/api/brain/realign')) {
-          realigns.push(JSON.parse(init.body));
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        if (u.endsWith('/api/arm')) {
-          isArmed = true;
-          return { ok: true, status: 200, json: async () => ({ status: 'OK' }) };
-        }
-        return { ok: true, status: 200, json: async () => ({}) };
-      });
-
-      const onRecoverSuccess = jest.fn();
-      const screen = render(
-        <RecoverModal
-          isOpen={true}
-          onClose={jest.fn()}
-          gatewayBase="http://echomaze.local:8080"
-          currentCell={{ row: 0, col: 0, heading: 0 }}
-          maxRows={8}
-          maxCols={8}
-          poseKnown={false}
-          onRecoverSuccess={onRecoverSuccess}
-          onError={jest.fn()}
-        />,
-      );
-
-      // Wait for Disarm step to complete and transition to ASK_POSITION
-      await waitFor(() => expect(screen.getByTestId('recover-use-sim-pos')).toBeTruthy());
-
-      // Use simulator position
-      fireEvent.press(screen.getByTestId('recover-use-sim-pos'));
-      expect(screen.getByTestId('recover-row').props.value).toBe('2');
-      expect(screen.getByTestId('recover-col').props.value).toBe('1');
-
-      // Confirm button is now enabled
-      const confirmBtn = screen.getByTestId('recover-confirm-btn');
-      expect(confirmBtn.props.accessibilityState?.disabled).toBe(false);
-
-      // Click confirm: places immediately in 1 click (no mismatch popup even though (2,1) != (0,0))
-      fireEvent.press(confirmBtn);
-
-      await waitFor(() => {
-        expect(screen.queryByTestId('recover-mismatch-warning')).toBeNull();
-        expect(realigns.length).toBe(1);
-        expect(realigns[0]).toEqual({ start_row: 2, start_col: 1, start_heading: 0 });
-        expect(onRecoverSuccess).toHaveBeenCalled();
-      });
-
-      globalThis.fetch = originalFetch;
-    });
-
-    it('provides one-tap E-STOP directly inside RecoverModal while open and triggers onEstop', async () => {
-      const onEstop = jest.fn();
-      const screen = render(
-        <RecoverModal
-          isOpen={true}
-          onClose={jest.fn()}
-          gatewayBase="http://echomaze.local:8080"
-          currentCell={{ row: 1, col: 1, heading: 0 }}
-          maxRows={8}
-          maxCols={8}
-          onRecoverSuccess={jest.fn()}
-          onError={jest.fn()}
-          onEstop={onEstop}
-        />,
-      );
-
-      const estopBtn = screen.getByTestId('btn-estop-modal');
-      expect(estopBtn).toBeTruthy();
-      fireEvent.press(estopBtn);
-      expect(onEstop).toHaveBeenCalledTimes(1);
-    });
-  });
-
   describe('Contract and Parity Guardrails', () => {
     it('fails if App.tsx or any component calls global fetch directly', () => {
       const fs = require('fs');
@@ -1195,11 +903,9 @@ describe('MOBILE-UI Component Suite', () => {
 
     it('verifies all required website parity testIDs exist across components', () => {
       // 1. battery-voltage (App.tsx)
-      // 2. btn-arm (GuidedStepper.tsx)
+      // 2. maze-setup + place-grid (GuidedStepper.tsx); no btn-arm since 2026-12-09
       // 3. connection-status-pill (App.tsx)
       // 4. heatmap-legend (MapLegend.tsx)
-      // 5. place-heading (GuidedStepper.tsx)
-      // 6. recover-panel (RecoverModal.tsx)
       // 7. robot-state-pill (App.tsx)
       // 8. teleop-lease-card (AdvancedDrawer.tsx)
       // 9. toggle-heatmap (AdvancedDrawer.tsx)
@@ -1207,22 +913,26 @@ describe('MOBILE-UI Component Suite', () => {
       const screenStepper = render(
         <GuidedStepper
           hasPlacedRobot={false}
-          isArmed={false}
-          currentMode="MANUAL"
-          placeRow="0"
-          setPlaceRow={jest.fn()}
-          placeCol="0"
-          setPlaceCol={jest.fn()}
+          stage="IDLE"
+          rows={4}
+          cols={4}
+          mazeConfig={{ rows: 4, cols: 4, inner_mm: 350, wall_mm: 15 }}
+          onSaveMaze={jest.fn()}
+          isSavingMaze={false}
+          mazeMsg=""
+          placeRow={0}
+          placeCol={0}
           placeHeading={0}
-          setPlaceHeading={jest.fn()}
+          placePicked={false}
+          onPick={jest.fn()}
           onPlaceRobot={jest.fn()}
           placeMsg=""
           isPlacing={false}
-          onArmToggle={jest.fn()}
         />,
       );
-      expect(screenStepper.getByTestId('place-heading')).toBeTruthy();
-      expect(screenStepper.getByTestId('btn-arm')).toBeTruthy();
+      expect(screenStepper.getByTestId('place-grid')).toBeTruthy();
+      expect(screenStepper.getByTestId('maze-setup')).toBeTruthy();
+      expect(screenStepper.queryByTestId('btn-arm')).toBeNull();
 
       const screenLegend = render(<MapLegend showHeatmap={true} />);
       expect(screenLegend.getByTestId('heatmap-legend')).toBeTruthy();

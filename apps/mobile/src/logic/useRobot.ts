@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { AppState, Vibration, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Network from 'expo-network';
 import type { TelemetryData } from '@rc-car/shared-types';
 import {
   INITIAL_RECONNECT_DELAY_MS,
@@ -14,6 +15,7 @@ import { api } from './api';
 import { getFriendlyStatus } from './statusMapping';
 import { hapticsEvents } from './hapticsEvents';
 import { executePlaceRobot, validatePlacement } from './placeRobot';
+import { discoverGateway } from './discovery';
 import { TeleopController, type DpadDirection } from './teleop';
 import type {
   AutonomyMode,
@@ -22,13 +24,21 @@ import type {
   FriendlyStatus,
   GridCell,
   MapData,
+  MazeConfig,
   MazeDimensions,
   RobotPose,
+  RequestedMode,
   TeleopLease,
 } from './types';
 
 export const ASYNC_STORAGE_HOST_KEY = 'echomaze.gatewayHost';
+/** First guess only. The gateway runs on the LAPTOP; `echomaze.local` is the car, which serves no :8080.
+ *  When it (or a saved laptop IP that DHCP changed) does not answer, the app finds the laptop on the
+ *  Wi-Fi by itself (discovery.ts) and remembers it. */
 export const DEFAULT_HOST = 'echomaze.local';
+/** Disconnected this long -> look for the laptop on the Wi-Fi; at most one sweep per DISCOVERY_RETRY_MS. */
+export const DISCOVERY_AFTER_MS = 4000;
+export const DISCOVERY_RETRY_MS = 30000;
 
 export function calculateBatterySoc(mv: number): number {
   const curve: [number, number][] = [
@@ -97,6 +107,8 @@ export function useRobot(options: UseRobotOptions = {}) {
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
 
   const [mazeDims, setMazeDims] = useState<MazeDimensions>({ rows: 8, cols: 8, cell: 0.35 });
+  const [mazeConfig, setMazeConfig] = useState<MazeConfig>({ rows: 8, cols: 8, inner_mm: 350, wall_mm: 15 });
+  const [discovering, setDiscovering] = useState<boolean>(false);
   const [poseKnown, setPoseKnown] = useState<boolean>(true);
   const [robotCell, setRobotCell] = useState<RobotPose>({ row: 0, col: 0, heading: 0, label: 'N', inside: true });
   const [visitedCells, setVisitedCells] = useState<Set<string>>(new Set(['0,0']));
@@ -106,6 +118,11 @@ export function useRobot(options: UseRobotOptions = {}) {
   const [hasPlacedRobot, setHasPlacedRobot] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string>('');
   const [autonomyError, setAutonomyError] = useState<string>('');
+  const [pendingMode, setPendingMode] = useState<RequestedMode | null>(null);
+  const [modeSwitchNotice, setModeSwitchNotice] = useState<string>('');
+  const [postLinkDisarm, setPostLinkDisarm] = useState(false);
+  const pendingModeRef = useRef<RequestedMode | null>(null);
+  const sawLinkFaultRef = useRef(false);
   const [manualBlockNotice, setManualBlockNotice] = useState<string | null>(null);
   const [teleopSpeed, setTeleopSpeed] = useState<number>(0.5);
   const [teleopLease, setTeleopLease] = useState<TeleopLease | null>(null);
@@ -114,12 +131,20 @@ export function useRobot(options: UseRobotOptions = {}) {
   const gatewayBase = getGatewayHttpUrl(host);
   const teleopRef = useRef<TeleopController | null>(null);
 
-  // Initialize Teleop Controller
+  // Live telemetry for the controller via refs: the controller (and its lease client_id) must
+  // survive telemetry updates. Recreating it on every sonar change (20 Hz on the real car) gave each
+  // press a new client_id that the still-valid lease of the previous id refused (409) - no motion.
+  const robotStateRef = useRef(telemetry.state);
+  robotStateRef.current = telemetry.state;
+  const frontRangeRef = useRef(telemetry.rangeMm);
+  frontRangeRef.current = telemetry.rangeMm;
+
+  // Initialize Teleop Controller (once per gateway)
   useEffect(() => {
     const ctl = new TeleopController({
       gatewayBase,
-      getRobotState: () => telemetry.state,
-      getFrontRangeMm: () => telemetry.rangeMm,
+      getRobotState: () => robotStateRef.current,
+      getFrontRangeMm: () => frontRangeRef.current,
       onNotice: (notice) => setManualBlockNotice(notice),
       onError: (err) => setActionError(err),
       fetchFn,
@@ -129,7 +154,7 @@ export function useRobot(options: UseRobotOptions = {}) {
       ctl.destroy();
       teleopRef.current = null;
     };
-  }, [gatewayBase, telemetry.state, telemetry.rangeMm, fetchFn]);
+  }, [gatewayBase, fetchFn]);
 
   // Load saved gateway host from URL params or AsyncStorage
   useEffect(() => {
@@ -305,7 +330,7 @@ export function useRobot(options: UseRobotOptions = {}) {
             setTelemetry((prev) => {
               const mv = data.battery_mv ?? data.batteryMv ?? prev.batteryMv;
               const pct = data.battery_pct ?? data.batteryPct ?? (mv !== undefined ? calculateBatterySoc(mv) : prev.batteryPct);
-              return {
+              const next = {
                 ...prev,
                 ms: data.ms ?? prev.ms,
                 ack: data.ack ?? prev.ack,
@@ -328,6 +353,14 @@ export function useRobot(options: UseRobotOptions = {}) {
                 y: data.y ?? prev.y,
                 theta: data.theta ?? prev.theta,
               };
+              const nextState = (next.state || '').toUpperCase();
+              if (nextState === 'FAULT_LINK') sawLinkFaultRef.current = true;
+              if (sawLinkFaultRef.current && nextState === 'DISARMED') setPostLinkDisarm(true);
+              if (nextState === 'ARMED') {
+                sawLinkFaultRef.current = false;
+                setPostLinkDisarm(false);
+              }
+              return next;
             });
 
             if (data.pose) applyAutonomy({ pose: data.pose });
@@ -391,6 +424,72 @@ export function useRobot(options: UseRobotOptions = {}) {
     };
   }, [host, hostLoaded, fetchAutonomy, fetchMap, applyAutonomy]);
 
+  // Find the laptop gateway when the saved host does not answer ("always offline", 2026-12-09).
+  const lastSweepRef = useRef(0);
+  useEffect(() => {
+    if (!hostLoaded || connected) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (cancelled || Date.now() - lastSweepRef.current < DISCOVERY_RETRY_MS) return;
+      lastSweepRef.current = Date.now();
+      let phoneIp = '';
+      try {
+        phoneIp = await Network.getIpAddressAsync();
+      } catch {
+        return;
+      }
+      if (cancelled || !phoneIp) return;
+      setDiscovering(true);
+      try {
+        const found = await discoverGateway(phoneIp, fetchFn, { isCancelled: () => cancelled });
+        if (found && !cancelled && found !== host) {
+          await AsyncStorage.setItem(ASYNC_STORAGE_HOST_KEY, found).catch(() => {});
+          setHost(found);
+          setHostInput(found);
+        }
+      } finally {
+        setDiscovering(false);
+      }
+    }, DISCOVERY_AFTER_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [hostLoaded, connected, host, fetchFn]);
+
+  // Owner maze (rows, cols, cell inside, wall): read on connect, saved through the brain.
+  const loadMazeConfig = useCallback(async () => {
+    try {
+      const cfg = await api.getMazeConfig(gatewayBase, fetchFn);
+      if (cfg && cfg.rows) setMazeConfig(cfg);
+    } catch {
+      // gateway not reachable yet: keep the last values
+    }
+  }, [gatewayBase, fetchFn]);
+  useEffect(() => {
+    if (connected) void loadMazeConfig();
+  }, [connected, loadMazeConfig]);
+
+  const saveMaze = useCallback(
+    async (cfg: MazeConfig): Promise<{ success: boolean; message: string }> => {
+      setActionError('');
+      try {
+        const res = await api.postMazeConfig(gatewayBase, cfg, fetchFn);
+        setMazeConfig(res);
+        setMazeDims((prev) => ({ ...prev, rows: res.rows, cols: res.cols, cell: res.inner_mm / 1000 }));
+        setHasPlacedRobot(false);
+        setPoseKnown(false);
+        const pitch = Math.round(res.pitch_mm ?? res.inner_mm + res.wall_mm);
+        return { success: true, message: `Maze saved: ${res.rows} x ${res.cols}, cell ${pitch} mm` };
+      } catch (err: any) {
+        const detail = err?.detail || err?.message || 'Saving the maze failed';
+        setActionError(detail);
+        return { success: false, message: detail };
+      }
+    },
+    [gatewayBase, fetchFn],
+  );
+
   // Actions
   const emergencyStop = useCallback(async () => {
     setActionError('');
@@ -401,21 +500,6 @@ export function useRobot(options: UseRobotOptions = {}) {
       setActionError(`ESTOP FAILED TO TRANSMIT: ${detail}`);
     }
   }, [gatewayBase, fetchFn]);
-
-  const armToggle = useCallback(async () => {
-    setActionError('');
-    const isArmed = (telemetry.state || '').toUpperCase() === 'ARMED';
-    try {
-      if (isArmed) {
-        await api.postDisarm(gatewayBase, fetchFn);
-      } else {
-        await api.postArm(gatewayBase, fetchFn);
-      }
-    } catch (err: any) {
-      const detail = err?.detail || err?.message || 'Arm toggle failed';
-      setActionError(detail);
-    }
-  }, [gatewayBase, telemetry.state, fetchFn]);
 
   const placeRobot = useCallback(
     async (row: number, col: number, heading: number): Promise<{ success: boolean; message: string }> => {
@@ -428,6 +512,7 @@ export function useRobot(options: UseRobotOptions = {}) {
       }
 
       try {
+        // The gateway stops any run and turns the motors off before placing (owner decision 2026-12-09).
         const res = await executePlaceRobot(gatewayBase, row, col, heading, fetchFn);
         setHasPlacedRobot(true);
         setPoseKnown(true);
@@ -444,24 +529,31 @@ export function useRobot(options: UseRobotOptions = {}) {
 
   const startAutonomy = useCallback(
     async (params: { mode: AutonomyMode; goal_cell?: GridCell }) => {
+      const requestedMode = params.mode as RequestedMode;
+      if (pendingModeRef.current) return;
       setAutonomyError('');
+      setModeSwitchNotice('');
+      pendingModeRef.current = requestedMode;
+      setPendingMode(requestedMode);
+      const parkingScan = ['SCANNING', 'SCAN_STOPPING'].includes(autonomy.stage);
       try {
         const res = await api.postAutonomyStart(gatewayBase, params, fetchFn);
         applyAutonomy(res);
+        const label = requestedMode === 'A_TO_B' ? 'Go to cell' : requestedMode === 'ESCAPE' ? 'Escape' : requestedMode === 'MANUAL' ? 'Manual' : 'Scan';
+        setModeSwitchNotice(parkingScan ? `Scan parked. ${label} started.` : `${label} started.`);
       } catch (err: any) {
         const detail = err?.detail || err?.message || 'Autonomy request failed';
         setAutonomyError(detail);
+      } finally {
+        pendingModeRef.current = null;
+        setPendingMode(null);
       }
     },
-    [gatewayBase, applyAutonomy, fetchFn],
+    [gatewayBase, applyAutonomy, fetchFn, autonomy.stage],
   );
 
-  const escape = useCallback(() => {
-    if (telemetry.state !== 'ARMED') {
-      setAutonomyError('Arm motors first before starting Escape mode.');
-    }
-    return startAutonomy({ mode: 'ESCAPE' });
-  }, [telemetry.state, startAutonomy]);
+  // No ARM button (owner decision 2026-12-09): starting a mission arms the car through the gateway.
+  const escape = useCallback(() => startAutonomy({ mode: 'ESCAPE' }), [startAutonomy]);
 
   const manual = useCallback(() => {
     return startAutonomy({ mode: 'MANUAL' });
@@ -470,29 +562,16 @@ export function useRobot(options: UseRobotOptions = {}) {
   const autonomousGo = useCallback(
     (cell?: GridCell) => {
       const target = cell ?? selectedCell;
-      if (!target) return;
-      if (telemetry.state !== 'ARMED') {
-        setAutonomyError('Arm motors first before starting Autonomous navigation.');
+      if (!target) {
+        setAutonomyError('Tap a cell on the map, then press Go to cell again.');
+        return;
       }
       return startAutonomy({ mode: 'A_TO_B', goal_cell: target });
     },
-    [selectedCell, telemetry.state, startAutonomy],
+    [selectedCell, startAutonomy],
   );
 
-  const scanStart = useCallback(async () => {
-    if (telemetry.state !== 'ARMED') {
-      setAutonomyError('ARM motors first before starting Scan mode.');
-      return;
-    }
-    setAutonomyError('');
-    try {
-      const res = await api.postAutonomyStart(gatewayBase, { mode: 'SCAN' }, fetchFn);
-      applyAutonomy(res);
-    } catch (err: any) {
-      const detail = err?.detail || err?.message || 'Autonomy request failed';
-      setAutonomyError(detail);
-    }
-  }, [gatewayBase, telemetry.state, applyAutonomy, fetchFn]);
+  const scanStart = useCallback(async () => startAutonomy({ mode: 'SCAN' }), [startAutonomy]);
 
   const scanStop = useCallback(async () => {
     setAutonomyError('');
@@ -528,6 +607,8 @@ export function useRobot(options: UseRobotOptions = {}) {
 
   // Exposes the existing controller path for alternative manual controls; never creates another lease/controller.
   const sendTeleopDrive = useCallback((vx: number, wz: number) => teleopRef.current?.sendDrive(vx, wz), []);
+  // The one teleop client_id this app uses, so every lease request comes from the same owner.
+  const getTeleopClientId = useCallback(() => teleopRef.current?.getClientId() ?? 'mobile-client', []);
 
   // Compute friendly status banner
   const friendlyStatus: FriendlyStatus = getFriendlyStatus({
@@ -542,6 +623,8 @@ export function useRobot(options: UseRobotOptions = {}) {
     selectedCell,
     hasPlacedRobot,
     scan: autonomy.scan,
+    sonarMm: { front: telemetry.rangeMm, left: telemetry.leftRangeMm ?? null, right: telemetry.rightRangeMm ?? null },
+    postLinkDisarm,
   });
 
   return {
@@ -556,6 +639,9 @@ export function useRobot(options: UseRobotOptions = {}) {
     hapticsEnabled,
     setHapticsEnabled,
     mazeDims,
+    mazeConfig,
+    saveMaze,
+    discovering,
     robotCell,
     visitedCells,
     selectedCell,
@@ -572,6 +658,9 @@ export function useRobot(options: UseRobotOptions = {}) {
     setActionError,
     autonomyError,
     setAutonomyError,
+    pendingMode,
+    modeSwitchNotice,
+    postLinkDisarm,
     manualBlockNotice,
     teleopSpeed,
     setTeleopSpeed,
@@ -580,7 +669,6 @@ export function useRobot(options: UseRobotOptions = {}) {
     setKeysActive,
     friendlyStatus,
     emergencyStop,
-    armToggle,
     placeRobot,
     escape,
     manual,
@@ -591,5 +679,6 @@ export function useRobot(options: UseRobotOptions = {}) {
     driveRelease,
     driveTap,
     sendTeleopDrive,
+    getTeleopClientId,
   };
 }
