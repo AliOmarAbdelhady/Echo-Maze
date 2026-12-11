@@ -109,6 +109,20 @@ The left pair should run, then the right pair; zero command returns the wheels t
 
 **STOP:** Any wheel touches the floor, a motor stalls, a driver heats, a motor twists loose, a lead is exposed, or the robot does not stop after the command ends. Do not proceed to floor tests until the lifted-wheel checks are clean.
 
+## Stage 5a — Horn (buzzer)
+
+**Make:** Wire the horn as in [`WIRING.md`](WIRING.md#horn-v310) (steps 60–67 of the wiring guide). Peel the
+sticker off the buzzer first.
+
+**Expected:** Power on: the horn stays silent while the ESP32 boots. Start the car stack, open the cockpit and
+hold **HORN** (or hold `H` on the laptop): it sounds while held and stops when you let go. It works DISARMED
+too. Without the app: `ros2 service call /horn std_srvs/srv/SetBool "{data: true}"` beeps for about 0.4 s.
+
+**If wrong:** Silent: check the transistor legs (E-B-C), that P26 reaches the 1k, and that the buzzer `+` is
+on the 5 V line. It only clicks: the buzzer is passive (needs a tone), not active. It sounds at power-on or
+never stops: the 10k base pull-down is missing, or collector and emitter are swapped. The app says "firmware
+has no buzzer": flash the v2.4 firmware.
+
 ## Stage 6 — FWD_CELL and turn calibration
 
 **Make:** Put the robot on a clear, level, straight test lane with a straight lane of at least 4 cells (35 cm interior between walls, 36.5 cm centre-to-centre pitch) marked on the floor and ample space. Keep USB unplugged; power by battery through L298N #1 to VIN. Start the ROS 2 TCP bridge in one terminal and wait for it to connect:

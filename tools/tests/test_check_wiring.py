@@ -252,6 +252,14 @@ class TestCheckWiringRules(unittest.TestCase):
         res_bad = check_rule_08_component_power_and_ground(bad_data)
         self.assertEqual(res_bad.status, "FAIL")
 
+    def test_rule_08_discrete_parts_need_no_supply_pin(self):
+        # The horn buzzer / NPN / diode have no VCC+GND pair: marked "discrete" they pass, unmarked they fail.
+        data = copy.deepcopy(self.valid_data)
+        data["components"].append({"id": "q_horn", "discrete": True, "pins": [{"name": "E"}, {"name": "B"}, {"name": "C"}]})
+        self.assertEqual(check_rule_08_component_power_and_ground(data).status, "PASS")
+        del data["components"][-1]["discrete"]
+        self.assertEqual(check_rule_08_component_power_and_ground(data).status, "FAIL")
+
     def test_rule_09_all_gnds_connected(self):
         # Baseline valid
         res = check_rule_09_all_gnds_connected(self.valid_data)

@@ -563,7 +563,9 @@ def check_rule_08_component_power_and_ground(data: Dict[str, Any]) -> RuleResult
         violations.append("Core component 'imu' is missing from the 'components' list.")
 
     # All active components to check (excluding passive batteries, motors, breadboard, and discrete resistors)
-    passive_ids = {cid for cid in comps if cid.startswith("r_") or cid in ("battery_pack", "motors", "breadboard")}
+    # Discrete two/three-terminal parts (buzzer, transistor, diode) are marked "discrete": they have no supply pin.
+    passive_ids = {cid for cid in comps if cid.startswith("r_") or cid in ("battery_pack", "motors", "breadboard")
+                   or comps[cid].get("discrete") is True}
     active_comp_ids = [cid for cid in comps if cid not in passive_ids]
 
     # Map of power and ground connections per component ID in connections

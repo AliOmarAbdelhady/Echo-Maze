@@ -99,7 +99,7 @@ $$\text{Pivot Sweep Diameter } D_{sweep} = 2 \times R_{diag} \approx \mathbf{29.
 
 ### 4.1 Mounting Heights
 All three HC-SR04 sensors must be rigidly mounted at **$8.0\,\text{cm} - 10.0\,\text{cm}$ above the maze floor**:
-- **Why NOT lower ($<6\,\text{cm}$):** The HC-SR04 transducer emits a conical acoustic lobe with approximately $15^\circ$ half-angle ($30^\circ$ total beam width). If mounted lower than $6\,\text{cm}$, the lower edge of the beam reflects off the floor surface at a grazing angle, causing phantom echoes, premature triggering, and erratic distance spikes.
+- **Why NOT lower ($<6\,\text{cm}$):** The HC-SR04 datasheet specifies an approximately $15^\circ$ measuring angle (it does not call this a half-angle). Low mounting makes floor returns more likely, so verify the installed height against the real maze surface rather than assuming an undocumented $30^\circ$ cone.
 - **Why NOT higher ($>12\,\text{cm}$):** The top edge of the acoustic beam would spill over the top of $15\,\text{cm}$ walls, causing missed wall detections or false "open corridor" readings.
 - **Optimal Range:** At $8.0\,\text{cm} - 10.0\,\text{cm}$, the beam center strikes the vertical midpoint of the $15\,\text{cm}$ wall. At $10\,\text{cm}$ side distance, the acoustic spot on the wall has a diameter of $\approx 5.3\,\text{cm}$, fitting cleanly within the wall height.
 
@@ -136,18 +136,17 @@ All three HC-SR04 sensors must be rigidly mounted at **$8.0\,\text{cm} - 10.0\,\
 > Firing two or three HC-SR04 sensors concurrently creates catastrophic acoustic crosstalk: the receiver on the Left sensor will pick up secondary wall reflections emitted by the Front sensor, resulting in corrupt, wildly fluctuating distance measurements.
 
 ### 5.3 Scheduling & Reverberation Dead-Time
-A complete environment scan cycle consists of 3 sequential phases with a **minimum $30\,\text{ms}$ acoustic decay pause** between successive pings:
+A complete environment scan cycle consists of 3 sequential phases. The next sensor is not triggered until at least **$60\,\text{ms}$ after the previous trigger**, following the HC-SR04 datasheet's recommendation that the measurement cycle exceed 60 ms ([HC-SR04 datasheet](https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf)):
 
 ```
-[ FRONT PING ]  --->  [ 30ms PAUSE ]  --->  [ LEFT PING ]  --->  [ 30ms PAUSE ]  --->  [ RIGHT PING ]  --->  [ 30ms PAUSE ]
-(Trig 32 / Echo 34)   (Acoustic decay)     (Trig 33 / Echo 35)   (Acoustic decay)     (Trig 14 / Echo 36)   (Cycle repeat)
-|<---- ~35ms ---->|   |<--- 30ms --->|     |<---- ~35ms ---->|   |<--- 30ms --->|     |<---- ~35ms ---->|   |<--- 30ms --->|
+[ FRONT PING ]  ---------------->  [ LEFT PING ]  ---------------->  [ RIGHT PING ]  ---------------->  [ FRONT PING ]
+(Trig 32 / Echo 34)   >=60 ms    (Trig 33 / Echo 35)   >=60 ms    (Trig 14 / Echo 36)    >=60 ms
 ```
 
-- **Phase 1 (Front Scan):** Emit $10\,\mu\text{s}$ pulse on `GPIO 32`. Measure pulse on `GPIO 34` (timeout $25\,\text{ms}$). Pause $30\,\text{ms}$.
-- **Phase 2 (Left Scan):** Emit $10\,\mu\text{s}$ pulse on `GPIO 33`. Measure pulse on `GPIO 35` (timeout $25\,\text{ms}$). Pause $30\,\text{ms}$.
-- **Phase 3 (Right Scan):** Emit $10\,\mu\text{s}$ pulse on `GPIO 14`. Measure pulse on `GPIO 36` (timeout $25\,\text{ms}$). Pause $30\,\text{ms}$.
-- **Total Frame Period:** each slot is at most $25\,\text{ms}$ echo timeout + $30\,\text{ms}$ reverberation gap $= 55\,\text{ms}$ of hardware time (plus 10 ms control-tick rounding), so the full F→L→R cycle is $\approx 165-180\,\text{ms}$ ($\approx 5.5-6\,\text{Hz}$ complete environmental update rate). During forward moves the firmware switches to a front-priority F→L→F→R pattern, giving a fresh front sample every $\approx 110-120\,\text{ms}$ (`FRONT_SENSE_PERIOD_MS = 120`, `robot_config.h`).
+- **Phase 1 (Front Scan):** Emit $10\,\mu\text{s}$ pulse on `GPIO 32`. Measure pulse on `GPIO 34` (timeout $25\,\text{ms}$).
+- **Phase 2 (Left Scan):** At least $60\,\text{ms}$ after the front trigger, emit $10\,\mu\text{s}$ on `GPIO 33` and measure `GPIO 35`.
+- **Phase 3 (Right Scan):** At least $60\,\text{ms}$ after the left trigger, emit $10\,\mu\text{s}$ on `GPIO 14` and measure `GPIO 36`.
+- **Total Frame Period:** the full F→L→R cycle is approximately $180\,\text{ms}$ ($5.6\,\text{Hz}$ complete environmental update rate). During forward moves the firmware switches to a front-priority F→L→F→R pattern, giving a fresh front sample every $120\,\text{ms}$ (`FRONT_SENSE_PERIOD_MS = 120`, `robot_config.h`).
 
 ---
 

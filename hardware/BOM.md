@@ -1,4 +1,4 @@
-# EchoMaze BOM — v3.0.0 (current)
+# EchoMaze BOM — v3.1.0 (current)
 
 | Part | Qty | Notes |
 |---|---|---|
@@ -11,7 +11,10 @@
 | 2-cell series holders | 3 | all 3 joined in parallel; never red-to-black between holders |
 | On/off switch ≥ 3 A DC | 1 | between pack + and the L298N 12 V input |
 | Half-size breadboard (30 rows) | 1 | |
-| Resistors: 3 × 1k, 3 × 2k (or 2.2k), 1 × 100k, 1 × 33k, 2 × 10k | 10 | resistor kit |
-| Jumpers: 22 female-male, 9 female-female, 4 male-male (+ spares) | 35 | |
+| Resistors: 4 × 1k, 3 × 2k (or 2.2k), 1 × 100k, 1 × 33k, 3 × 10k | 12 | resistor kit (horn adds 1 × 1k, 1 × 10k) |
+| Horn: 5 V active buzzer, 12 mm (e.g. TMB12A05) | 1 | owned; peel off the wash sticker |
+| Horn: NPN transistor S8050 or PN2222A (TO-92) | 1 | any small NPN rated ≥ 100 mA |
+| Horn: diode 1N4148 or 1N4007 | 1 | across the buzzer, stripe to 5 V |
+| Jumpers: 25 female-male, 9 female-female, 5 male-male (+ spares) | 39 | horn adds 3 female-male, 1 male-male |
 
 Wiring: [`WIRING.md`](WIRING.md) and the interactive [`wiring-guide.html`](wiring-guide.html). Bring-up: [`BRINGUP.md`](BRINGUP.md).
