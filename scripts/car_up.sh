@@ -44,6 +44,8 @@ trap '"$ROOT/scripts/car_down.sh" >/dev/null 2>&1 || true; exit 130' INT TERM
 
 set +u; source "$ROOT/environments/setup_ros2.sh" >/dev/null 2>&1; set -u
 export ECHOMAZE_CAR_ROOT="$ROOT" ROS_DOMAIN_ID="${ECHOMAZE_CAR_DOMAIN:-42}"
+# The gateway labels its data source REAL_HARDWARE (server.initial_source).
+export ECHOMAZE_SOURCE=REAL_HARDWARE
 
 start() {
   local name="$1"; shift
@@ -71,9 +73,14 @@ start echomaze_bridge "$ROOT/ros2_ws/install/echomaze_bridge/lib/echomaze_bridge
   -p host:="$HOST" -p port:="$PORT"
 wait_for echomaze_bridge 35 bash -lc "ros2 node list | grep -q '/echomaze_bridge'"
 
+# The brain saves the maze and the car's last position here and restores them on every restart
+# (they win over --rows/--cols/--start-*, which only seed the first run). Delete the file to start fresh.
+STATE_FILE="$ROOT/logs/state/brain_state.json"
+mkdir -p "$(dirname "$STATE_FILE")"
 start echomaze_brain ros2 launch echomaze_brain brain_car.launch.py \
   maze_rows:="$ROWS" maze_cols:="$COLS" start_row:="$START_ROW" start_col:="$START_COL" \
-  start_heading:="$START_HEADING" cell_pitch_m:=0.365 cell_inner_m:=0.35
+  start_heading:="$START_HEADING" cell_pitch_m:=0.365 cell_inner_m:=0.35 \
+  state_file:="$STATE_FILE" auto_resume:=true
 wait_for echomaze_brain 30 bash -lc "ros2 node list | grep -q 'echomaze_brain'"
 
 start ui_bridge "$ROOT/ros2_ws/install/echomaze_ui_bridge/lib/echomaze_ui_bridge/ui_bridge_node"

@@ -60,7 +60,6 @@ jobs:
               - 'ros2_ws/**'
               - 'protocol/**'
               - 'tests/**'
-              - 'ml/**'
               - 'tools/gen_maze_world.py'
               - 'docker/setup_ros2.sh'
             protocol:
