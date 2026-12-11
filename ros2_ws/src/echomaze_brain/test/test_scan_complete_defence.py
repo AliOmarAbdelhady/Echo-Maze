@@ -87,6 +87,22 @@ def test_cancelling_pivot_allowed_after_edge_state_changes():
     assert "cancelling pivot allowed" in guarded.reason
 
 
+def test_last_deferred_look_finishes_with_the_edge_unknown_instead_of_aborting():
+    maze = MazeMap(1, 1, known_border=False)
+    scan = ScanExplorer(maze, (0, 0))
+    for direction in (Direction.NORTH, Direction.SOUTH, Direction.WEST):
+        scan.record_wall(0, 0, direction)
+    scan._note_visit(Direction.EAST, (0, 0))
+    scan._note_visit(Direction.WEST, (0, 0))
+
+    decision = scan.decide(Pose(0, 0, Direction.WEST))
+
+    assert decision.outcome == ScanOutcome.COMPLETE
+    assert scan.partial_complete
+    assert maze.get_wall_state(0, 0, Direction.EAST) == WallState.UNKNOWN
+    assert "unresolved" in decision.reason
+
+
 def test_uncertain_wall_is_relooked_once_then_incomplete_never_complete():
     maze = MazeMap(1, 1, known_border=False)
     scan = ScanExplorer(maze, (0, 0))

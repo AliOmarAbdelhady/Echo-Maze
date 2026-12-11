@@ -1,6 +1,6 @@
 # EchoMaze Wire Protocol v2 Specification
 
-**Standard:** EchoMaze Binary Framed Protocol (v2.2)  
+**Standard:** EchoMaze Binary Framed Protocol (v2.4)  
 **Target:** ESP32 Robot Car $\longleftrightarrow$ Laptop ROS 2 Autonomy Bridge  
 **Transport:** Raw TCP Stream on Port 5000 (ESP32 = Server, Laptop = Client)  
 **Discovery:** Multicast DNS (`echomaze.local:5000`)  
@@ -14,6 +14,18 @@ HELLO/HELLO_ACK minor version is `2`. In v2.2, `CELL_OBS.heading` changes
 meaning from the previous world-cardinal interpretation to an ARM-relative
 counter-clockwise cardinal index; clients must update that interpretation even
 though the payload length and offsets are unchanged.
+
+**v2.3** (compatible addition, HELLO/HELLO_ACK minor `3`): new client command
+`SET_GEOMETRY` (`0x10`) and capability bit 7 `CAP_GEOMETRY` let the client set
+the maze cell size at runtime. A v2.3 client still accepts v2.2 firmware: it
+checks `CAP_GEOMETRY` before sending `SET_GEOMETRY`, and firmware without the
+bit keeps its compiled cell size.
+
+**v2.4** (compatible addition, HELLO/HELLO_ACK minor `4`): new client command
+`CMD_HORN` (`0x11`) and capability bit 8 `CAP_HORN` sound the car horn (a 5 V
+active buzzer) while the operator holds a button. Firmware advertises
+`CAP_HORN` only when a buzzer is fitted; clients check it before sending
+`CMD_HORN`. v2.2 and v2.3 firmware keep working with a v2.4 client.
 
 ---
 
@@ -64,7 +76,7 @@ Every packet transmitted over the TCP stream is framed using **COBS (Consistent 
 | Field | Type | Size | Description |
 | :--- | :--- | :--- | :--- |
 | `ver` | `uint8` | 1 byte | Protocol version; must be `0x02`. |
-| `msg_id` | `uint8` | 1 byte | Message type identifier (`0x01` – `0x0F`). |
+| `msg_id` | `uint8` | 1 byte | Message type identifier (`0x01` – `0x11`). |
 | `seq` | `uint16` | 2 bytes | Monotonically increasing sequence number (0–65535, wraps to 0). |
 | `payload` | `bytes` | N bytes | Message-specific serialized payload (0 to 1024 bytes). |
 | `crc16` | `uint16` | 2 bytes | CRC16-CCITT-FALSE computed over `ver + msg_id + seq + payload`. |
@@ -100,6 +112,8 @@ Every packet transmitted over the TCP stream is framed using **COBS (Consistent 
 | `0x0D` | `CELL_OBS` | Robot $\to$ Client | Wall presence (L/F/R) and confidence upon cell arrival. |
 | `0x0E` | `LOG` | Robot $\to$ Client | Diagnostic text string with severity level. |
 | `0x0F` | `ERROR` | Bi-directional | Rejection of malformed, unsupported, or out-of-order command. |
+| `0x10` | `SET_GEOMETRY` | Client $\to$ Robot | v2.3: maze cell inner size and pitch for travel, front stop and centring. |
+| `0x11` | `CMD_HORN` | Client $\to$ Robot | v2.4: horn (buzzer) on/off with a lease TTL, hold-to-sound. |
 
 ---
 
@@ -109,7 +123,7 @@ Every packet transmitted over the TCP stream is framed using **COBS (Consistent 
 ```
 Offset  Type    Name                    Description
 0       uint8   client_version_major    Client protocol major version (2)
-1       uint8   client_version_minor    Client protocol minor version (2)
+1       uint8   client_version_minor    Client protocol minor version (4)
 ```
 
 #### `HELLO_ACK` (0x02) — 7 Bytes
@@ -128,6 +142,8 @@ Offset  Type    Name                    Description
 - Bit 4 (`0x0010`): `CAP_BATTERY_MON`
 - Bit 5 (`0x0020`): `CAP_PRIMITIVES`
 - Bit 6 (`0x0040`): `CAP_SPEED_PID`
+- Bit 7 (`0x0080`): `CAP_GEOMETRY` (accepts `SET_GEOMETRY`, v2.3)
+- Bit 8 (`0x0100`): `CAP_HORN` (horn buzzer fitted, accepts `CMD_HORN`, v2.4)
 
 #### `HEARTBEAT` (0x03) — 4 Bytes
 ```
@@ -245,6 +261,33 @@ Offset  Type    Name                    Description
 1..2    uint16  ref_seq                 Sequence number of rejected command (LE)
 3       uint8   error_code              1=BAD_STATE, 2=INVALID_PARAM, 3=UNSUPPORTED, 4=BUSY, 5=LEASE_EXPIRED
 ```
+
+#### `SET_GEOMETRY` (0x10) — 4 Bytes (v2.3)
+```
+Offset  Type    Name                    Description
+0..1    uint16  inner_mm                Clear space between the walls of one cell, mm (LE)
+2..3    uint16  pitch_mm                Wall-centre to wall-centre distance (inner + wall thickness), mm (LE)
+```
+Accepted in any state except while a primitive runs (`ERROR(BUSY)`). Out-of-range values
+(`inner_mm` 300–600, wall `pitch_mm - inner_mm` 3–50) are refused with `ERROR(INVALID_PARAM)`
+and the previous geometry stays. No reply on success. The setting lasts until reboot; the
+bridge resends it on every handshake. The reference maze is 350 / 365.
+
+#### `CMD_HORN` (0x11) — 3 Bytes (v2.4)
+```
+Offset  Type    Name                    Description
+0       uint8   on                      1 = sound the horn, 0 = silence it (any non-zero byte means 1)
+1..2    uint16  ttl_ms                  Lease: the horn stops by itself after this long (LE). Clamped to 1..1000 ms.
+```
+Hold-to-sound, like the `CMD_WHEELS` lease: the client sends `on=1` when the button goes
+down and again before the lease ends while it is held (apps: every 150 ms with a 400 ms
+lease), and `on=0` on release. `on=1` with `ttl_ms=0` means off. A lost release, a dead
+client or a dropped link therefore silences the horn within the lease; link loss (TCP close
+or a client replacement) silences it at once. The horn is not motion: it is accepted in every
+state (DISARMED, ARMED, running primitive, FAULT_*), never touches the motors and never
+changes the state. No reply on success; a wrong payload length is `ERROR(INVALID_PARAM)`, and
+firmware without a buzzer answers `ERROR(UNSUPPORTED)` (and does not set `CAP_HORN`).
+Golden vectors `CMD_HORN_ON` / `CMD_HORN_OFF`.
 
 ---
 

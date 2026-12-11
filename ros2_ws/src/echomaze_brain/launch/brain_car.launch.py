@@ -10,11 +10,17 @@ ruler error when they did. This launch pins both numbers explicitly:
 
 Stage 6 of hardware/BRINGUP.md is the canonical invocation. ``maze_rows``/``maze_cols`` must
 match the physical maze; the start cell and heading are the PLACE ROBOT values.
+
+Owner decision 2026-12-09: with ``state_file`` set, the brain saves the maze (rows, cols, cell size)
+and the car's last pose there and restores them on restart - the saved maze and pose win over the
+size/start arguments, which only seed the very first run. ``auto_resume`` re-arms and continues a
+mission by itself after a link drop (never after an E-STOP).
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -29,6 +35,10 @@ def generate_launch_description():
         DeclareLaunchArgument("start_col", default_value="0", description="PLACE ROBOT col"),
         DeclareLaunchArgument("start_heading", default_value="0",
                               description="PLACE ROBOT heading: 0=N 1=E 2=S 3=W"),
+        DeclareLaunchArgument("state_file", default_value="",
+                              description="saved maze + last pose (JSON); empty = nothing saved"),
+        DeclareLaunchArgument("auto_resume", default_value="true",
+                              description="re-arm and continue the mission after a link drop"),
         Node(
             package="echomaze_brain",
             executable="brain_node",
@@ -42,6 +52,8 @@ def generate_launch_description():
                 "start_row": LaunchConfiguration("start_row"),
                 "start_col": LaunchConfiguration("start_col"),
                 "start_heading": LaunchConfiguration("start_heading"),
+                "state_file": LaunchConfiguration("state_file"),
+                "auto_resume": ParameterValue(LaunchConfiguration("auto_resume"), value_type=bool),
             }],
         ),
     ])

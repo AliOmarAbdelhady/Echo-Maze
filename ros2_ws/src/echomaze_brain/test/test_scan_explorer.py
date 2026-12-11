@@ -237,8 +237,8 @@ def test_trusted_front_echo_then_fresh_blind_can_confirm_only_a_border():
     # BLIND != CLEAR: blind readings must NEVER promote a border edge to OPEN/exit
     assert scan.exits() == []
     assert maze.get_wall_state(0, 0, Direction.SOUTH) == WallState.UNKNOWN
-    # Under FIX 1 (Round 23), interior edge (0,0,N) resolves OPEN on >= 2 blind looks when pose_certain
-    assert maze.get_wall_state(0, 0, Direction.NORTH) == WallState.OPEN
+    # No echo is UNKNOWN on interior edges too: a smooth or tilted wall can return no echo.
+    assert maze.get_wall_state(0, 0, Direction.NORTH) == WallState.UNKNOWN
 
     # Perimeter OPEN only on valid far echo beyond threshold on 2 looks
     clear_exit = CellObservation({"F": False}, front_state=("echo", 850.0))

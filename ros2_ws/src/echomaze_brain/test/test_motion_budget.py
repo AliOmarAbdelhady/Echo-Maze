@@ -13,17 +13,19 @@ TURNS = (Primitive.TURN_L90, Primitive.TURN_R90, Primitive.TURN_180)
 
 
 def test_one_cell_of_cruise_at_the_worst_battery_compensation():
-    # CELL_MS 971 (365 mm at 372 mm/s) x CELL_MS_COMP_MAX_PERMILLE 1250, robot_config.h
-    assert mb.CELL_MS == 971.0 and mb.CELL_MS_MAX_PERMILLE == 1250
-    assert mb.cell_s() == pytest.approx(0.971 * 1.25, abs=1e-12)
+    # CELL_MS 2028 (365 mm at the real car's 180 mm/s) x CELL_MS_COMP_MAX_PERMILLE 1250, robot_config.h
+    assert mb.CELL_MS == 2028.0 and mb.CELL_MS_MAX_PERMILLE == 1250
+    assert mb.cell_s() == pytest.approx(2.028 * 1.25, abs=1e-12)
 
 
 def test_the_brain_wait_is_unchanged_for_everything_the_navigator_runs():
     """Every Navigator move is a 1-cell FWD or a turn: those keep the historical 15 s (the firmware caps a turn
     at 14 s to fit inside it), so autonomy times out exactly as before."""
     assert mb.RESULT_WAIT_S == 15.0
-    assert mb.result_wait_s(Primitive.FWD_CELL, 1) == 15.0
-    assert mb.result_wait_s(Primitive.FWD_CELL, 0) == 15.0            # a missing count is one cell
+    one_cell = mb.cell_s() + mb.FWD_FIXED_S                            # the firmware's own 1-cell deadline + 1 s
+    assert one_cell > 15.0                                              # the slow real car outgrew the flat 15 s
+    assert mb.result_wait_s(Primitive.FWD_CELL, 1) == pytest.approx(one_cell)
+    assert mb.result_wait_s(Primitive.FWD_CELL, 0) == pytest.approx(one_cell)   # a missing count is one cell
     for turn in TURNS:
         assert mb.result_wait_s(turn, 0) == 15.0
     assert mb.result_wait_s(Primitive.HALT, 0) == 15.0
@@ -97,5 +99,5 @@ def test_the_brain_node_waits_by_the_budget_not_by_a_constant():
     pytest.importorskip("rclpy")
     from echomaze_brain import brain_node
     source = inspect.getsource(brain_node.EchoMazeBrainNode._execute_primitive_detail_inner)
-    assert "t_res_end = time.time() + result_wait_s(prim, max(1, int(param)))" in source
+    assert "t_res_end = time.time() + result_wait_s(prim, max(1, int(param)), pitch_mm=self.travel_params.pitch_mm)" in source
     assert "+ 15.0" not in source

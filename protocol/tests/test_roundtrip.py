@@ -68,5 +68,25 @@ def test_cell_obs_heading_values_roundtrip_as_arm_relative_indices(heading):
 
 
 def test_protocol_minor_identifies_cell_obs_heading_semantics():
-    assert PROTOCOL_MINOR_VERSION == 2
-    assert PROTOCOL_VERSION_STR == "2.2"
+    # ARM-relative CELL_OBS heading arrived in v2.2; v2.3 (SET_GEOMETRY) and v2.4 (CMD_HORN) keep it.
+    assert PROTOCOL_MINOR_VERSION == 4
+    assert PROTOCOL_VERSION_STR == "2.4"
+
+
+def test_set_geometry_roundtrip_and_length_check():
+    from echomaze_proto import SetGeometryMsg
+    msg = SetGeometryMsg(inner_mm=420, pitch_mm=438)
+    assert SetGeometryMsg.unpack(msg.pack()) == msg
+    with pytest.raises(ValueError):
+        SetGeometryMsg.unpack(b"\x01\x02\x03")
+
+
+def test_cmd_horn_roundtrip_length_check_and_on_is_a_flag():
+    from echomaze_proto import CmdHornMsg, Capability, MsgId
+    assert int(MsgId.CMD_HORN) == 0x11 and int(Capability.HORN) == 0x0100
+    msg = CmdHornMsg(on=1, ttl_ms=400)
+    assert msg.pack() == bytes([0x01, 0x90, 0x01])
+    assert CmdHornMsg.unpack(msg.pack()) == msg
+    assert CmdHornMsg(on=7, ttl_ms=0).pack()[0] == 1
+    with pytest.raises(ValueError):
+        CmdHornMsg.unpack(b"\x01\x02")

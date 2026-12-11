@@ -466,6 +466,52 @@ class ErrorMsg(BaseMessage):
         return cls(ref_msg_id=ref_id, ref_seq=ref_seq, error_code=err)
 
 
+@dataclass
+class SetGeometryMsg(BaseMessage):
+    """v2.3: the maze cell geometry chosen by the owner. inner_mm = inside of a cell (wall to wall), pitch_mm =
+    centre-to-centre distance of one FWD_CELL. The robot answers ERROR(BUSY) while a primitive runs and
+    ERROR(INVALID_PARAM) for values outside its limits (inner 300..600 mm, pitch inner+3..inner+50 mm)."""
+    MSG_ID = MsgId.SET_GEOMETRY
+    inner_mm: int = 350
+    pitch_mm: int = 365
+
+    FORMAT = "<HH"
+    SIZE = struct.calcsize(FORMAT)
+
+    def pack(self) -> bytes:
+        return struct.pack(self.FORMAT, self.inner_mm & 0xFFFF, self.pitch_mm & 0xFFFF)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> SetGeometryMsg:
+        if len(data) != cls.SIZE:
+            raise ValueError(f"SetGeometryMsg invalid length: expected {cls.SIZE}, got {len(data)}")
+        inner, pitch = struct.unpack(cls.FORMAT, data)
+        return cls(inner_mm=inner, pitch_mm=pitch)
+
+
+@dataclass
+class CmdHornMsg(BaseMessage):
+    """v2.4: horn (buzzer) on/off with a lease. on=1 sounds the horn until ttl_ms passes or on=0 arrives; the
+    client re-sends on=1 while the operator holds the button, so a lost release still ends the sound. The robot
+    clamps ttl_ms to 1..1000 ms; on=1 with ttl_ms=0 means off. Accepted in every robot state (no motion)."""
+    MSG_ID = MsgId.CMD_HORN
+    on: int = 0
+    ttl_ms: int = 400
+
+    FORMAT = "<BH"
+    SIZE = struct.calcsize(FORMAT)
+
+    def pack(self) -> bytes:
+        return struct.pack(self.FORMAT, 1 if self.on else 0, self.ttl_ms & 0xFFFF)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> CmdHornMsg:
+        if len(data) != cls.SIZE:
+            raise ValueError(f"CmdHornMsg invalid length: expected {cls.SIZE}, got {len(data)}")
+        on, ttl = struct.unpack(cls.FORMAT, data)
+        return cls(on=on, ttl_ms=ttl)
+
+
 # Registry mapping MsgId to concrete message classes
 MESSAGE_REGISTRY: dict[MsgId, Type[BaseMessage]] = {
     MsgId.HELLO: HelloMsg,
@@ -483,4 +529,6 @@ MESSAGE_REGISTRY: dict[MsgId, Type[BaseMessage]] = {
     MsgId.CELL_OBS: CellObsMsg,
     MsgId.LOG: LogMsg,
     MsgId.ERROR: ErrorMsg,
+    MsgId.SET_GEOMETRY: SetGeometryMsg,
+    MsgId.CMD_HORN: CmdHornMsg,
 }

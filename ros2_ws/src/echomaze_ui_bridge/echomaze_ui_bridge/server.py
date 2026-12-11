@@ -24,7 +24,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, stat
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from echomaze_ui_bridge.assistant_llm import ask_assistant
 from echomaze_ui_bridge.assistant_agent import (
@@ -32,10 +32,25 @@ from echomaze_ui_bridge.assistant_agent import (
     note_stage_transition, note_coverage,
 )
 
+def sonar_mm(range_m: float, max_range_m: float) -> int:
+    """sensor_msgs/Range (metres) -> telemetry mm. No echo / out of range (the bridge sends inf
+    for the firmware's 0xFFFF) -> 0, the apps' "no reading" value, for every sonar."""
+    if math.isfinite(range_m) and 0.0 < range_m < max_range_m:
+        return int(range_m * 1000)
+    return 0
+
+
+def initial_source() -> str:
+    """Data-source label at gateway start: REAL_HARDWARE only when the car stack says so."""
+    return "REAL_HARDWARE" if os.environ.get("ECHOMAZE_SOURCE") == "REAL_HARDWARE" else "SIMULATION"
+
+
 # Application State (Thread-safe shared state)
 class BridgeState:
     def __init__(self):
-        self.source = "SIMULATION"
+        # scripts/car_up.sh exports ECHOMAZE_SOURCE=REAL_HARDWARE so the real car is
+        # labelled as such from the first /api/status; anything else = SIMULATION.
+        self.source = initial_source()
         self.port = "127.0.0.1:5000"
         self.baud_rate = 115200
         self.connected = True
@@ -50,9 +65,10 @@ class BridgeState:
         self.ack_count = 0
         self.ticks_l = 0
         self.ticks_r = 0
-        self.front_range_mm = 350
-        self.left_range_mm = 420
-        self.right_range_mm = 380
+        # 0 = no reading yet (never a made-up distance before the first real sonar frame)
+        self.front_range_mm = 0
+        self.left_range_mm = 0
+        self.right_range_mm = 0
         self.pwm_l = 0
         self.pwm_r = 0
         # Firmware-APPLIED wheels PWM (from the bridge's /manual_wheels; None when the
@@ -99,8 +115,6 @@ class BridgeState:
         # What part of the maze the robot is in (brain /maze/state "maze_parts", echomaze_brain.core.maze_parts):
         # None until the brain published it. The agent's get_maze_parts tool reads it.
         self.maze_parts: Optional[Dict[str, Any]] = None
-        # Advisory block of the brain's completion-prior shadow (only while the brain's ml_completion_shadow is on).
-        self.ml_completion_shadow: Optional[Dict[str, Any]] = None
         self.pose_row = 0
         self.pose_col = 0
         self.pose_heading = 0                 # 0=N 1=E 2=S 3=W
@@ -167,6 +181,10 @@ class TeleopRequest(BaseModel):
     ttl_ms: int = Field(default=300, ge=1, le=5000)
 
 
+class HornRequest(BaseModel):
+    on: StrictBool           # true = sound (renew every ~150 ms while held), false = stop
+
+
 class NavRequest(BaseModel):
     id: str
     x: float
@@ -202,6 +220,13 @@ class RealignRequest(BaseModel):
     start_row: int
     start_col: int
     start_heading: int       # 0=N 1=E 2=S 3=W: the direction the robot faces at the next ARM
+
+
+class MazeConfigRequest(BaseModel):
+    rows: int
+    cols: int
+    inner_mm: float          # clear space between a cell's walls
+    wall_mm: float = 15.0    # wall thickness; pitch = inner + wall
 
 
 AUTONOMY_MODES = ("ESCAPE", "A_TO_B", "MANUAL", "SCAN")
@@ -430,6 +455,24 @@ async def post_estop():
     }
 
 
+# Horn (protocol v2.4 CMD_HORN). Hold-to-sound: the apps POST {"on": true} when the button goes down and every
+# HORN_REPEAT_MS while it is held, and {"on": false} on release. Each "on" buys the bridge's horn_ttl_ms lease
+# (400 ms), so a lost release, a closed tab or a dead phone silences the horn by itself. Not motion: no ARM needed.
+@app.post("/api/horn")
+async def post_horn(req: HornRequest):
+    if not state.ros_node or not hasattr(state.ros_node, "call_horn"):
+        raise HTTPException(status_code=503, detail="Bridge ROS node absent; HORN command not delivered to vehicle")
+    fut = state.ros_node.call_horn(req.on)
+    if fut is None:
+        raise HTTPException(status_code=503, detail="Horn service unavailable; check the robot bridge connection")
+    res = await _await_ros_future(fut, timeout_s=1.0)
+    if res is None:
+        raise HTTPException(status_code=504, detail="Bridge did not answer /horn in time")
+    if not res.success:
+        raise HTTPException(status_code=409, detail=res.message)
+    return {"status": "OK", "horn": req.on, "message": res.message}
+
+
 @app.post("/api/mode/toggle")
 async def post_mode_toggle():
     # Toggle source
@@ -560,6 +603,35 @@ async def get_teleop_lease():
     return None
 
 
+# Teleop (vx, wz) -> wheel PWM. A 4WD skid-steer car must drag its wheels sideways to pivot, so a
+# turn in place needs far more torque than rolling straight, and the L298N drops ~2-3 V before the TT
+# motors (gear-motor deadband). Without this floor a D-pad turn at the default speed 0.5 sent PWM 61
+# and the real car did not rotate at all. Refs: shaostassen.github.io/ShaoFastRobots (Lab 4: on-axis
+# turn needed PWM 145 vs lower for straight), arduino forum t/1245772 (L298N speed control/voltage drop).
+TELEOP_WHEEL_TRACK_M = 0.16
+TELEOP_FULL_SCALE_MPS = 0.5          # |v| that maps to PWM 255
+TELEOP_PIVOT_MIN_PWM = 200           # smallest PWM per side for a turn in place (wheels opposite)
+
+
+def teleop_wheel_pwm(vx: float, wz: float) -> tuple[int, int]:
+    """Differential-drive mix; a turn in place (wheels in opposite directions) is lifted to the pivot
+    floor. Straight and arc commands are unchanged. Zero stays zero, sign is preserved."""
+    v_l = vx - wz * (TELEOP_WHEEL_TRACK_M * 0.5)
+    v_r = vx + wz * (TELEOP_WHEEL_TRACK_M * 0.5)
+    raw_l = int(max(-255, min(255, (v_l / TELEOP_FULL_SCALE_MPS) * 255.0)))
+    raw_r = int(max(-255, min(255, (v_r / TELEOP_FULL_SCALE_MPS) * 255.0)))
+    if raw_l * raw_r >= 0:
+        return raw_l, raw_r
+    floor = TELEOP_PIVOT_MIN_PWM
+
+    def lift(p: int) -> int:
+        if abs(p) >= floor:
+            return p
+        return floor if p > 0 else -floor
+
+    return lift(raw_l), lift(raw_r)
+
+
 async def _apply_teleop(vx: float, wz: float, client_id: Optional[str], ttl_ms: int) -> Dict[str, Any]:
     """Single teleop path for REST and WebSocket: lease check -> PWM -> CMD_WHEELS(ttl) -> firmware.
     Nothing here ever publishes /cmd_vel: motion always goes bridge -> TCP -> firmware."""
@@ -575,16 +647,17 @@ async def _apply_teleop(vx: float, wz: float, client_id: Optional[str], ttl_ms: 
 
     if state.autonomy_stage == "SCAN_STOPPING" and (vx != 0.0 or wz != 0.0):
         raise HTTPException(status_code=409, detail="Scan stop in progress. Manual movement is blocked until safe pause.")
+    if state.autonomy_stage == "SCANNING" and (vx != 0.0 or wz != 0.0):
+        # One-tap takeover without holding a drive command for seconds: ask the scan to park now and
+        # let the next drive command (sent while the stick is held) drive once it is paused.
+        await _request_scan_park()
+        raise HTTPException(status_code=409, detail="Scan stop in progress. Stopping the scan for manual driving.")
 
     # Manual input always takes over from a running autonomous mode.
     if (vx != 0.0 or wz != 0.0) and state.autonomy_mode != "MANUAL" and state.autonomy_stage in RUNNING_STAGES:
         await post_autonomy_start(AutonomyRequest(mode="MANUAL"))
 
-    wheel_track = 0.16
-    v_l = vx - wz * (wheel_track * 0.5)
-    v_r = vx + wz * (wheel_track * 0.5)
-    pwm_l = int(max(-255, min(255, (v_l / 0.5) * 255.0)))
-    pwm_r = int(max(-255, min(255, (v_r / 0.5) * 255.0)))
+    pwm_l, pwm_r = teleop_wheel_pwm(vx, wz)
 
     if state.armed:
         state.pwm_l = pwm_l
@@ -660,7 +733,7 @@ def apply_robot_state(value: str) -> None:
         state.pwm_r = 0
     if value == "FAULT_ESTOP":
         state.autonomy_stage = "FAULT"
-        state.autonomy_fault_reason = "E-STOP latched: press DISARM, then PLACE ROBOT, then ARM"
+        state.autonomy_fault_reason = "E-STOP: the car is stopped. Press a mission to continue from here, or place it again."
 
 
 def autonomy_snapshot() -> Dict[str, Any]:
@@ -722,8 +795,6 @@ def apply_brain_state(data: Dict[str, Any]) -> None:
     state.autonomy_last_decision = data.get("last_decision")
     if "maze_parts" in data:                           # absent on an older brain: the last one stays
         state.maze_parts = data.get("maze_parts")
-    if "ml_completion_shadow" in data:                 # published only while the brain's completion shadow is on
-        state.ml_completion_shadow = data.get("ml_completion_shadow")
     pose = data.get("pose")
     if pose:
         state.pose_row = int(pose.get("row", state.pose_row))
@@ -736,7 +807,7 @@ def apply_brain_state(data: Dict[str, Any]) -> None:
         state.pose_provisional = bool(pose.get("pose_provisional", False))
         state.pose_known = bool(pose.get("pose_known", True)) and not state.pose_provisional
     for key in ("travel_corrections", "travel_unverified", "front_check_failures", "realign_count",
-                "heading_frame_valid"):
+                "heading_frame_valid", "heading_corrections", "resumes"):
         if key in data:
             state.brain_diagnostics[key] = data[key]
     maze = data.get("maze")
@@ -781,6 +852,43 @@ async def _await_ros_future(fut, timeout_s: float = 4.0):
     return fut.result() if fut.done() else None
 
 
+# How long a mode switch waits for a running scan to park (finish its current primitive) before
+# giving up with 409. The scan's own stop path decides when the robot is safely parked.
+# This follows Nav2's bounded navigator-preemption pattern (stop active navigator, wait, then hand over):
+# https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/core_servers/configuring_bt_navigator/
+SCAN_SWITCH_TIMEOUT_S = 8.0
+SCAN_SWITCH_POLL_S = 0.1
+
+
+async def _request_scan_park() -> None:
+    """Ask the brain to pause a running scan (SCAN_STOP). Never disarms or E-STOPs."""
+    if state.autonomy_stage != "SCANNING" or state.ros_node is None or not hasattr(state.ros_node, "call_autonomy"):
+        return
+    fut = state.ros_node.call_autonomy("SCAN_STOP", 0, 0)
+    res = await _await_ros_future(fut) if fut is not None else None
+    if res is None:
+        raise HTTPException(status_code=504, detail="Brain did not answer the scan stop in time.")
+    if res.success and res.message in ("SCAN_STOPPING", "SCAN_PAUSED") and state.autonomy_stage == "SCANNING":
+        state.autonomy_stage = res.message
+        state.maze_stage = res.message
+        _broadcast_maze("MICROMOUSE", state.maze_stage)
+
+
+async def _park_scan_before_switch() -> None:
+    """Mode switch mid-scan (goal preemption): stop the scan, wait until the brain reports it parked,
+    then let the caller start the new mode. 409 only if the robot does not park in time."""
+    await _request_scan_park()
+    deadline = time.monotonic() + SCAN_SWITCH_TIMEOUT_S
+    while state.autonomy_stage in ("SCANNING", "SCAN_STOPPING"):
+        if time.monotonic() >= deadline:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Scan stop in progress: the robot did not park within {SCAN_SWITCH_TIMEOUT_S:g} s. "
+                       "Try again in a moment.",
+            )
+        await asyncio.sleep(SCAN_SWITCH_POLL_S)
+
+
 async def _sim_autonomy(mode: str, goal: Optional[Dict[str, int]]):
     """Standalone (no ROS) stand-in so the UI and tests work without the brain."""
     try:
@@ -812,6 +920,23 @@ async def _sim_autonomy(mode: str, goal: Optional[Dict[str, int]]):
         pass
 
 
+# Brain refusals that only mean "the previous mode is still settling" (brain_node._start_navigation /
+# _handle_set_autonomy): the gateway retries them for up to MODE_SWITCH_WAIT_S.
+MODE_SWITCH_WAIT_S = 6.0
+MODE_SWITCH_POLL_S = 0.2
+MODE_SWITCH_TRANSIENT = (
+    "arm the robot before starting",
+    "stop the current autonomous mode",
+    "agent motion is still executing",
+    "stop scanning",
+)
+
+
+def _mode_switch_retryable(message: str) -> bool:
+    m = (message or "").lower()
+    return any(k in m for k in MODE_SWITCH_TRANSIENT)
+
+
 @app.post("/api/autonomy/start")
 async def post_autonomy_start(req: AutonomyRequest):
     """
@@ -824,8 +949,6 @@ async def post_autonomy_start(req: AutonomyRequest):
         state.ros_node.get_logger().info(f"POST /api/autonomy/start mode={mode} goal={req.goal_cell}")
     if mode not in AUTONOMY_MODES:
         raise HTTPException(status_code=400, detail=f"Unknown mode '{req.mode}'. Use ESCAPE, A_TO_B, MANUAL or SCAN.")
-    if state.autonomy_stage == "SCAN_STOPPING":
-        raise HTTPException(status_code=409, detail="Scan stop in progress. Cannot start autonomy until safely paused.")
     if mode == "SCAN" and (state.ros_node is None or not hasattr(state.ros_node, "call_autonomy")):
         raise HTTPException(status_code=503, detail="Brain /autonomy/set service is not available.")
     goal = None
@@ -839,8 +962,23 @@ async def post_autonomy_start(req: AutonomyRequest):
                 detail=f"goal_cell ({goal['row']},{goal['col']}) is outside the {state.maze_rows}x{state.maze_cols} maze "
                        f"(row 0..{state.maze_rows - 1}, col 0..{state.maze_cols - 1}).",
             )
-    if mode != "MANUAL" and not state.armed:
-        raise HTTPException(status_code=409, detail="Robot is not ARMED. Arm it before starting an autonomous mode.")
+    arm_note = ""
+    if not state.armed:
+        # Owner decision 2026-12-09: no ARM button. Tapping a mission IS the operator's arm action.
+        if mode != "MANUAL":
+            await _ensure_armed()
+        else:
+            # Manual needs armed motors for the arrows, but MANUAL is also the "hand control back"
+            # command, so it never fails because the car cannot arm right now.
+            try:
+                await _ensure_armed()
+            except HTTPException as exc:
+                arm_note = f" (motors not armed: {exc.detail})"
+
+    if state.autonomy_stage in ("SCANNING", "SCAN_STOPPING") and not (
+            mode == "SCAN" and state.autonomy_stage == "SCANNING"):
+        # Switching modes mid-scan is one tap: the scan parks first, then the new mode starts.
+        await _park_scan_before_switch()
 
     if state.autonomy_sim_task and not state.autonomy_sim_task.done():
         state.autonomy_sim_task.cancel()
@@ -849,12 +987,22 @@ async def post_autonomy_start(req: AutonomyRequest):
         _stop_motion()
 
     if state.ros_node is not None and hasattr(state.ros_node, "call_autonomy"):
-        fut = state.ros_node.call_autonomy(mode, goal["row"] if goal else 0, goal["col"] if goal else 0)
-        if fut is None:
-            raise HTTPException(status_code=503, detail="Brain /autonomy/set service is not available.")
-        res = await _await_ros_future(fut)
-        if res is None:
-            raise HTTPException(status_code=504, detail="Brain did not answer /autonomy/set in time.")
+        if mode == "SCAN" and state.autonomy_stage in RUNNING_STAGES and state.autonomy_stage != "SCANNING":
+            # Switching from Escape / Go-to-cell to Scan is one tap: the running mode stops first.
+            await _ensure_stopped()
+        deadline = time.monotonic() + MODE_SWITCH_WAIT_S
+        while True:
+            fut = state.ros_node.call_autonomy(mode, goal["row"] if goal else 0, goal["col"] if goal else 0)
+            if fut is None:
+                raise HTTPException(status_code=503, detail="Brain /autonomy/set service is not available.")
+            res = await _await_ros_future(fut)
+            if res is None:
+                raise HTTPException(status_code=504, detail="Brain did not answer /autonomy/set in time.")
+            # The previous mode is still parking, or the brain has not seen the fresh ARM yet: retry briefly
+            # instead of making the owner tap again (owner decision 2026-12-09: no switching limitations).
+            if res.success or not _mode_switch_retryable(res.message) or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(MODE_SWITCH_POLL_S)
         if not res.success:
             raise HTTPException(status_code=400, detail=res.message)
         message = res.message
@@ -887,7 +1035,7 @@ async def post_autonomy_start(req: AutonomyRequest):
     state.maze_stage = state.autonomy_stage
     state.maze_active = state.autonomy_stage in RUNNING_STAGES
     _broadcast_maze("MICROMOUSE", state.maze_stage)
-    return {"status": "ACCEPTED", "message": message, **autonomy_snapshot()}
+    return {"status": "ACCEPTED", "message": message + arm_note, **autonomy_snapshot()}
 
 
 @app.post("/api/autonomy/stop")
@@ -969,11 +1117,96 @@ async def get_sim_pose():
     }
 
 
+# How long Start waits for firmware telemetry to confirm ARMED, and Place retries while a stopped run settles.
+ARM_CONFIRM_WAIT_S = 3.0
+PLACE_STOP_WAIT_S = 2.0
+# ARM is accepted straight from these states (FAULT_LINK keeps the heading reference); any other FAULT_*
+# (E-STOP latch, sensor) needs DISARM first, exactly the latch the firmware enforces.
+ARM_DIRECT_STATES = ("DISARMED", "FAULT_LINK")
+
+
+async def _ensure_armed() -> None:
+    """Start = arm. DISARM first only when the firmware latch requires it, then ARM and wait for telemetry."""
+    if state.armed:
+        return
+    if not state.ros_node or not hasattr(state.ros_node, "call_arm"):
+        raise HTTPException(status_code=503, detail="The car is not connected (bridge absent).")
+    if state.robot_state not in ARM_DIRECT_STATES:
+        await post_disarm()
+    state.state_hold = None
+    await post_arm()
+    deadline = time.monotonic() + ARM_CONFIRM_WAIT_S
+    while not state.armed and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    if not state.armed:
+        raise HTTPException(status_code=504, detail=f"The car did not arm (state {state.robot_state}). "
+                                                    "Check that it is switched on and connected.")
+
+
+async def _ensure_stopped() -> None:
+    """Place = stop any run. The car stays armed (owner decision 2026-12-09: always armed); the brain maps the
+    new facing through the gyro's present heading."""
+    if state.autonomy_stage in ("SCANNING", "SCAN_STOPPING"):
+        await _park_scan_before_switch()
+    elif state.autonomy_stage in RUNNING_STAGES and hasattr(state.ros_node, "call_autonomy"):
+        fut = state.ros_node.call_autonomy("MANUAL", 0, 0)
+        if fut is not None:
+            await _await_ros_future(fut)
+
+
+@app.get("/api/maze/config")
+async def get_maze_config():
+    """The maze the whole stack uses (rows, cols, cell inside size, wall thickness, pitch)."""
+    if state.ros_node is not None and hasattr(state.ros_node, "call_configure"):
+        fut = state.ros_node.call_configure()
+        res = await _await_ros_future(fut, timeout_s=3.0) if fut is not None else None
+        if res is not None and res.success:
+            return {"status": "OK", **json.loads(res.message)}
+    inner = round(state.cell_size_m * 1000.0, 1)
+    pitch = round(state.cell_pitch_m * 1000.0, 1)
+    return {"status": "OK", "rows": state.maze_rows, "cols": state.maze_cols, "inner_mm": inner,
+            "wall_mm": round(pitch - inner, 1), "pitch_mm": pitch}
+
+
+@app.post("/api/maze/config")
+async def post_maze_config(req: MazeConfigRequest):
+    """Owner's maze. The brain validates, rebuilds its map and every distance rule, saves it, and
+    publishes it to the bridge, which sends it to the car (SET_GEOMETRY). A running mode is stopped first."""
+    if not state.ros_node or not hasattr(state.ros_node, "call_configure"):
+        raise HTTPException(status_code=503, detail="Brain is not running; the maze cannot be changed.")
+    if state.autonomy_stage in RUNNING_STAGES or state.autonomy_stage == "SCAN_STOPPING":
+        await _ensure_stopped()      # a new maze during a run: stop the run first (no switching limitations)
+    deadline = time.monotonic() + MODE_SWITCH_WAIT_S
+    while True:
+        fut = state.ros_node.call_configure(req.rows, req.cols, req.inner_mm, req.wall_mm)
+        if fut is None:
+            raise HTTPException(status_code=503, detail="Brain /brain/configure service is not available.")
+        res = await _await_ros_future(fut, timeout_s=3.0)
+        if res is None:
+            raise HTTPException(status_code=504, detail="Brain did not answer /brain/configure in time.")
+        if res.success or "stop the current run" not in res.message or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(MODE_SWITCH_POLL_S)
+    if not res.success:
+        raise HTTPException(status_code=409 if "stop" in res.message.lower() else 400, detail=res.message)
+    geom = json.loads(res.message)
+    state.maze_rows, state.maze_cols = int(geom["rows"]), int(geom["cols"])
+    state.cell_size_m = float(geom["inner_mm"]) / 1000.0
+    state.cell_pitch_m = float(geom["pitch_mm"]) / 1000.0
+    state.pose_known = False      # a new maze: the owner places the car next
+    _broadcast_maze("MICROMOUSE", state.maze_stage)
+    return {"status": "OK", **geom}
+
+
+def _realign_retryable(message: str) -> bool:
+    return "still stopping" in message or "no fresh heading" in message
+
+
 @app.post("/api/brain/realign")
 async def post_brain_realign(req: RealignRequest):
-    """'Place robot': tell the brain where the robot physically stands (cell + facing at the next ARM).
-    Only while DISARMED (the brain enforces it from firmware telemetry). Fails closed: 503 without a ROS
-    brain, 504 on timeout, 409 when the brain refuses (not DISARMED), 400 on a bad cell/heading."""
+    """'Place robot': tell the brain where the robot physically stands (cell + facing). Stops any run first; the
+    car stays armed. Fails closed: 503 without a ROS brain, 504 on timeout, 409 when the brain refuses (a run
+    still stopping, no fresh heading, E-STOP or not connected), 400 on a bad cell/heading."""
     if not 0 <= req.start_heading <= 3:
         raise HTTPException(status_code=400, detail="start_heading must be 0=N, 1=E, 2=S or 3=W.")
     if not (0 <= req.start_row < state.maze_rows and 0 <= req.start_col < state.maze_cols):
@@ -981,18 +1214,31 @@ async def post_brain_realign(req: RealignRequest):
             status_code=400,
             detail=f"cell ({req.start_row},{req.start_col}) is outside the {state.maze_rows}x{state.maze_cols} maze "
                    f"(row 0..{state.maze_rows - 1}, col 0..{state.maze_cols - 1}).")
-    if state.armed:
-        raise HTTPException(status_code=409, detail="realign refused: robot is ARMED; DISARM first, then place the robot")
     if not state.ros_node or not hasattr(state.ros_node, "call_realign"):
         raise HTTPException(status_code=503, detail="Bridge ROS node absent; the brain cannot be realigned")
-    fut = state.ros_node.call_realign(req.start_row, req.start_col, req.start_heading)
-    if fut is None:
-        raise HTTPException(status_code=503, detail="Brain /brain/realign service is not available.")
-    res = await _await_ros_future(fut, timeout_s=3.0)
-    if res is None:
-        raise HTTPException(status_code=504, detail="Brain did not answer /brain/realign in time.")
+    # Owner decision 2026-12-09: always armed. Placing the car stops any run; it never disarms. Like a mission
+    # tap it is an operator action, so it also re-arms after an E-STOP or a link fault (best effort: the brain
+    # still refuses, truthfully, if the car does not arm).
+    await _ensure_stopped()
+    if state.robot_state not in ("ARMED", "DISARMED") and hasattr(state.ros_node, "call_arm"):
+        try:
+            await _ensure_armed()
+        except HTTPException:
+            pass
+    deadline = time.monotonic() + PLACE_STOP_WAIT_S
+    while True:
+        fut = state.ros_node.call_realign(req.start_row, req.start_col, req.start_heading)
+        if fut is None:
+            raise HTTPException(status_code=503, detail="Brain /brain/realign service is not available.")
+        res = await _await_ros_future(fut, timeout_s=3.0)
+        if res is None:
+            raise HTTPException(status_code=504, detail="Brain did not answer /brain/realign in time.")
+        # The brain sees a stopped run (or a fresh gyro heading) a moment later: retry briefly.
+        if res.success or not _realign_retryable(res.message) or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.1)
     if not res.success:
-        raise HTTPException(status_code=409 if "DISARM" in res.message else 400, detail=res.message)
+        raise HTTPException(status_code=409 if "refused" in res.message else 400, detail=res.message)
     state.pose_row, state.pose_col, state.pose_heading = req.start_row, req.start_col, req.start_heading
     state.pose_known = True   # the owner just declared where the robot stands
     state.pose_provisional = False

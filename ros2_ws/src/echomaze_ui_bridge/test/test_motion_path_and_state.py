@@ -152,13 +152,16 @@ def test_estop_latches_fault_estop_with_zero_pwm_immediately(client):
     assert r["pwm_l"] == 0 and r["pwm_r"] == 0
 
 
-def test_disarm_ack_is_immediate_and_stale_armed_telemetry_is_ignored(client):
+def test_disarm_ack_is_immediate_and_stale_armed_telemetry_is_ignored(client, monkeypatch):
+    import echomaze_ui_bridge.server as srv
+    monkeypatch.setattr(srv, "ARM_CONFIRM_WAIT_S", 0.1)
     assert client.post("/api/disarm").status_code == 200
     _robot_state("ARMED")                      # telemetry frame that was already in flight
     s = client.get("/api/status").json()
     assert s["armed"] is False and s["robot_state"] == "DISARMED"
+    # Start must not trust the stale frame: it arms the car itself and waits for fresh telemetry.
     r = client.post("/api/autonomy/start", json={"mode": "ESCAPE"})
-    assert r.status_code == 409                # contract: not armed -> 409, no 1 s lag
+    assert r.status_code == 504 and "did not arm" in r.json()["detail"]
 
 
 def test_arm_transmission_requires_firmware_telemetry_to_confirm_state(client):

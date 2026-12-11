@@ -227,7 +227,7 @@ def test_stalled_turn_ends_fault_with_reason(make):
     st = h.wait_stage({"ARRIVED", "FAULT"}, timeout=40)
     # robot faces north at (0,0), B=(0,3) is east: the first primitive is a turn, which always times out
     assert st["stage"] == "FAULT", st
-    assert "twice" in st["fault_reason"] and "TIMEOUT" in st["fault_reason"]
+    assert "4 times" in st["fault_reason"] and "TIMEOUT" in st["fault_reason"]
     assert st["pose"]["heading"] == int(Direction.NORTH) and st["pose"]["row"] == 0 and st["pose"]["col"] == 0
     assert (h.fake.true.r, h.fake.true.c) == (0, 0)
 
@@ -298,14 +298,14 @@ def test_fresh_disarmed_arm_requires_reconfigured_heading_frame(make):
     req.mode, req.goal_row, req.goal_col = "A_TO_B", 3, 3
     response = h.brain._handle_set_autonomy(req, SetAutonomy.Response())
     assert response.success is False
-    assert "restart echomaze_brain" in response.message
+    assert "place the car again" in response.message
 
 
 def test_starting_while_already_armed_does_not_assume_heading_alignment(make):
     gt = generate_perfect_maze(4, 4, seed=31)
     h = make(gt, 4, 4, initial_states=("ARMED",))
     assert h.brain._heading_frame_valid is False
-    assert "already ARMED" in h.brain._heading_frame_error
+    assert "facing is unknown" in h.brain._heading_frame_error
 
 
 def test_link_lost_reason_6_faults_immediately_never_retries(make):
@@ -356,6 +356,6 @@ def test_timeout_fwd_measures_the_ruler_and_faults_cleanly(make):
     assert h.call("A_TO_B", 3, 0).success
     st = h.wait_stage({"FAULT", "ARRIVED"}, timeout=40)
     assert st["stage"] == "FAULT", st
-    assert "twice" in st["fault_reason"] and "ambiguous" not in st["fault_reason"], st
+    assert "4 times" in st["fault_reason"] and "ambiguous" not in st["fault_reason"], st
     assert (st["pose"]["row"], st["pose"]["col"]) == (0, 0)
     assert (h.fake.true.r, h.fake.true.c) == (0, 0)

@@ -439,7 +439,7 @@ def test_a_lateral_recentre_is_recorded_with_its_offset(brain, monkeypatch):
     monkeypatch.setattr(brain, "_wait_fresh_front_sample", lambda t: True)
     monkeypatch.setattr(brain, "_recent_front_mm", lambda **k: 45.0)
     monkeypatch.setattr(brain, "_recent_side_mm", lambda rel, **k: {"L": 150.0, "R": 50.0}[rel])   # 50 mm right of centre
-    monkeypatch.setattr(brain, "_side_check_now", lambda nav: True)
+    monkeypatch.setattr(brain, "_side_check_now", lambda nav, **k: True)
     nav.map.set_wall(0, 0, W, WallState.WALL)                         # walls on both sides: an offset can be measured
     nav.map.set_wall(0, 0, E, WallState.WALL)
     assert brain._try_lateral_recentre(nav) is True
@@ -537,7 +537,6 @@ def test_a_scan_leaves_its_decisions_and_maze_parts_on_maze_state(make):
     assert parts["available"] is True and parts["part"] == "dead_end"     # (1,0): three walls, open to the south
     assert parts["summary"]["cells"] == 9 and parts["summary"]["reachable_cells"] == 2
     assert parts["frontier_total"] == 0 and parts["exit_candidates"] == []
-    assert "ml_completion_shadow" not in state                            # the completion shadow is off by default
 
 
 def test_refused_autonomy_and_a_refused_manual_switch_are_recorded(make):

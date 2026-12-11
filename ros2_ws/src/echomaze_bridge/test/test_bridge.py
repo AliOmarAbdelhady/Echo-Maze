@@ -101,7 +101,7 @@ def test_tcp_client_lifecycle_and_primitives():
             time.sleep(0.1)
         assert client.is_connected
         hello = next(msg for msg in server.received_msgs if isinstance(msg, HelloMsg))
-        assert (hello.client_version_major, hello.client_version_minor) == (2, 2)
+        assert (hello.client_version_major, hello.client_version_minor) == (2, 4)
 
         # Send a telemetry frame from server
         telem = TelemetryMsg(
@@ -156,7 +156,7 @@ def test_tcp_client_rejects_firmware_without_v22_heading_contract(fw_major, fw_m
         assert "CELL_OBS ARM-relative heading requires protocol 2.2 or newer" in client.protocol_error
         assert client.send_arm() is False
         hello = next(msg for msg in server.received_msgs if isinstance(msg, HelloMsg))
-        assert (hello.client_version_major, hello.client_version_minor) == (2, 2)
+        assert (hello.client_version_major, hello.client_version_minor) == (2, 4)
     finally:
         client.stop()
         server.close()

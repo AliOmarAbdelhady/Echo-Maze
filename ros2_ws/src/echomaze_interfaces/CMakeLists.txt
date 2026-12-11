@@ -14,6 +14,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/CmdWheels.srv"
   "srv/SetAutonomy.srv"
   "srv/Realign.srv"
+  "srv/ConfigureMaze.srv"
   "srv/AgentMotion.srv"
   "action/ExecutePrimitive.action"
   DEPENDENCIES action_msgs

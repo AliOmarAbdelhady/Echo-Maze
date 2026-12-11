@@ -28,7 +28,7 @@ AROUND_FAILED = ("could not turn around (stalled); the heading is now uncertain 
 UNVERIFIED = ("moved forward 1 cell(s); front-range correction withheld (unknown): travelled 0 mm = 0 cell(s). "
               "The position estimate is now unverified: place the robot with Recover before trusting the position "
               "(believed at (1,0) facing N)")
-FIX = "Say 'recover', or place the robot with the Recover panel (DISARM -> PLACE ROBOT -> ARM)"
+FIX = "Say 'recover', or tap the car's square under Place the car (tap again to turn it), then SET CAR HERE"
 
 
 @pytest.fixture
@@ -74,11 +74,12 @@ def test_the_motion_wait_scales_with_the_primitive_and_halts_is_short():
     assert back > fwd1 + turn                                  # the composite: two turns and a FWD
     brain = pytest.importorskip("echomaze_brain.core.motion_budget")       # one source of truth with the brain
     primitive = pytest.importorskip("echomaze_brain.core.types").Primitive
-    # From two cells up the wait grows by one cell budget per cell; one cell keeps the historical brain wait
-    # (a floor of 15 s), so the step from 1 to 2 cells is larger.
+    # Every FWD waits its cells x one cell budget plus the firmware's fixed align phase: at the real car's
+    # 180 mm/s even one cell outgrows the turns' flat 15 s.
     assert fwd3 - fwd2 == pytest.approx(brain.cell_s())
-    assert fwd2 - fwd1 == pytest.approx(brain.result_wait_s(primitive.FWD_CELL, 2) - brain.RESULT_WAIT_S)
-    assert fwd1 - turn == pytest.approx(brain.AGENT_FWD_MEASURE_S)           # a FWD carries its ruler around it
+    assert fwd2 - fwd1 == pytest.approx(brain.cell_s())
+    assert fwd1 - turn == pytest.approx(brain.AGENT_FWD_MEASURE_S                # a FWD carries its ruler around it
+                                        + brain.result_wait_s(primitive.FWD_CELL, 1) - brain.RESULT_WAIT_S)
     assert (fwd1, fwd3, turn, back) == (brain.gateway_timeout_s(PRIM_FWD_CELL, 1), brain.gateway_timeout_s(PRIM_FWD_CELL, 3),
                                         brain.gateway_timeout_s(PRIM_TURN_180), brain.gateway_timeout_s(PRIM_BACK_CELL, 1))
 
@@ -229,7 +230,7 @@ def test_the_owner_hears_why_and_how_to_fix_after_a_failed_turn(fresh):
     result = say("turn left")
     assert result["source"] == "grammar" and fresh.ros_node.motions == [(2, 0)]
     assert "A turn did not complete (timed out)" in result["reply"] and "which way I'm facing" in result["reply"]
-    assert "Say 'recover', or place the robot with the Recover panel" in result["reply"]
+    assert "Say 'recover', or tap the car's square under Place the car" in result["reply"]
     action = result["actions"][0]
     assert action["result"] == "refused" and action["code"] == "heading_uncertain"
     assert "استعادة" in action["fix"]["ar"] and "لم يكتمل اللف" in action["why"]["ar"]
@@ -262,12 +263,12 @@ def test_recover_explains_how_to_place_the_robot_when_the_pose_is_not_trusted(fr
     result = say("recover")
     assert "I can't trust my position or my facing" in result["reply"]
     assert "row 2, column 2" in result["reply"]                        # the stale cell, 1-based, labelled a belief
-    assert "Place me by hand" in result["reply"] and "DISARM, PLACE ROBOT" in result["reply"] and "I can't place myself" in result["reply"]
+    assert "place me by hand" in result["reply"] and "SET CAR HERE" in result["reply"] and "I can't place myself" in result["reply"]
     fresh.pose_known = True
     assert "Nothing to recover" in say("recover")["reply"]
     fresh.robot_state = "FAULT_ESTOP"
     fault = say("recover")["reply"]
-    assert "A fault is latched (FAULT_ESTOP)" in fault and "Press Recover" in fault and "can't clear a fault myself" in fault
+    assert "A fault is latched (FAULT_ESTOP)" in fault and "tap a mission" in fault and "can't clear a fault myself" in fault
 
 
 def test_recover_does_not_steal_other_utterances():

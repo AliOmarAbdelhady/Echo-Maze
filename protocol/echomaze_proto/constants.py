@@ -8,10 +8,11 @@ Target: ESP32 Robot <-> Laptop ROS 2 Bridge over Wi-Fi TCP (Port 5000).
 from __future__ import annotations
 from enum import IntEnum
 
-# Protocol Version (v2.2; frame version remains the major byte)
+# Protocol Version (v2.4; frame version remains the major byte). v2.3 adds SET_GEOMETRY (0x10) and CAP_GEOMETRY;
+# v2.4 adds CMD_HORN (0x11) and CAP_HORN.
 PROTOCOL_VERSION: int = 2
-PROTOCOL_MINOR_VERSION: int = 2
-PROTOCOL_VERSION_STR: str = "2.2"
+PROTOCOL_MINOR_VERSION: int = 4
+PROTOCOL_VERSION_STR: str = "2.4"
 
 # Delimiter Byte
 DELIMITER_BYTE: int = 0x00
@@ -41,6 +42,8 @@ class MsgId(IntEnum):
     CELL_OBS = 0x0D
     LOG = 0x0E
     ERROR = 0x0F
+    SET_GEOMETRY = 0x10      # v2.3: maze cell geometry chosen by the owner
+    CMD_HORN = 0x11          # v2.4: hold-to-sound horn (buzzer) with a lease TTL
 
 
 class Capability(IntEnum):
@@ -52,6 +55,8 @@ class Capability(IntEnum):
     BATTERY_MON = 1 << 4    # 0x0010: Battery voltage ADC monitoring
     PRIMITIVES = 1 << 5     # 0x0020: Onboard cell primitive executor
     SPEED_PID = 1 << 6      # 0x0040: Closed-loop wheel velocity control
+    GEOMETRY = 1 << 7       # 0x0080: accepts SET_GEOMETRY (runtime cell size, v2.3)
+    HORN = 1 << 8           # 0x0100: horn buzzer fitted, accepts CMD_HORN (v2.4)
 
 
 class DriveMode(IntEnum):

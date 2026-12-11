@@ -262,13 +262,14 @@ def test_allowed_tools_while_running(fresh, tool):
 
 # --- armed / lease / brain gates -----------------------------------------------------
 
-def test_motion_refused_when_disarmed_with_arm_fix(fresh):
+def test_motion_refused_when_not_yet_armed_never_asks_the_owner_to_arm(fresh):
     fresh.armed = False
     fresh.robot_state = "DISARMED"
     with pytest.raises(ToolError) as err:
         run(ToolExecutor(fresh).execute("move_forward", {"cells": 1}))
     assert err.value.code == "not_armed"
-    assert "arm" in err.value.fix["en"].lower()
+    fix = err.value.fix["en"].lower()
+    assert "switched on" in fix and "arm" not in fix.replace("armed", "")    # always armed: no ARM step for the owner
 
 
 def test_motion_refused_when_human_holds_lease(fresh):

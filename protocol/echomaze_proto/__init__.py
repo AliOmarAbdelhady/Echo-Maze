@@ -45,6 +45,8 @@ from .messages import (
     CellObsMsg,
     LogMsg,
     ErrorMsg,
+    SetGeometryMsg,
+    CmdHornMsg,
     MESSAGE_REGISTRY,
 )
 
@@ -98,6 +100,8 @@ __all__ = [
     "CellObsMsg",
     "LogMsg",
     "ErrorMsg",
+    "SetGeometryMsg",
+    "CmdHornMsg",
     "MESSAGE_REGISTRY",
     "ProtocolError",
     "VersionMismatchError",

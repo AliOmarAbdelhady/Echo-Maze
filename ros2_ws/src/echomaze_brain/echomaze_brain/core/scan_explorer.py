@@ -100,6 +100,7 @@ class ScanExplorer:
         # edge is parked as UNRESOLVED (never OPEN, never a frontier) and the scan continues elsewhere.
         self.max_blind_looks = max(1, int(max_blind_looks))
         self.complete = False
+        self.partial_complete = False
         self.pose_provisional: bool = False
         self.clamped_recentre_looks: int = 0
         self.post_turn_close_front_looks: int = 0
@@ -299,40 +300,14 @@ class ScanExplorer:
         effective_disp = max(displaced_mm, credit[0] if credit is not None else 0.0)
         is_probed = (effective_disp >= 30.0)
 
-        # Check post-probe resolutions on boundary edges (Review requirement 2)
+        # A back-off can turn a valid close echo into verified WALL geometry. It cannot make a
+        # missing echo prove OPEN: the real tilted/smooth wall has produced no return at 10 cm.
         if is_border_head_on and is_probed:
-            # Case 1: valid echo <= 120 mm after probe -> WALL look
             if obs.front_state is not None and obs.front_state[0] == "echo":
                 echo_mm = obs.front_state[1]
                 if echo_mm is not None and echo_mm <= 120.0 and effective_certain:
                     self.record_wall(r, c, heading)   # verified wall only from a certain pose (A2)
                     return
-            # Case 2: second blind look after probe (displacement >= 30 mm) and sides give valid echo
-            is_blind_after_probe = (
-                obs.front_state is not None
-                and (obs.front_state[0] == "blind" or (obs.front_state[1] is not None and obs.front_state[1] <= 20.0))
-            )
-            sides_valid = (obs.side_echo is None) or any(obs.side_echo)
-            if is_blind_after_probe and sides_valid:
-                if not effective_certain:
-                    # Require pose_certain for Case 2 exit promotion.
-                    # If the pose is not certain, count the blind and uncertain looks so exploration
-                    # is bounded, and drop probe credit once max_blind_looks is reached.
-                    self._blind_looks[key] = self._blind_looks.get(key, 0) + 1
-                    front = (r, c, heading)
-                    self._uncertain_front_looks[front] = self._uncertain_front_looks.get(front, 0) + 1
-                    if self._blind_looks[key] >= self.max_blind_looks:
-                        self._probe_credit.pop(key, None)
-                    return
-                # Edge resolves OPEN (exit/far, NOT traversable for boundary)
-                self.map.set_wall(r, c, heading, WallState.OPEN, confidence=1.0)
-                self._edges_ever_open.add(key)
-                self._provisional_edges.pop(key, None)     # ZC-MARKOV: surveyed by the blind-after-probe rule
-                self._evidence[key] = _EdgeEvidence(
-                    wall=False, looks=2, disputed=False, certain_looks=2,
-                    updated_t=time.monotonic(), visit_cells={(r, c)},
-                )
-                return
 
         # Blind = firmware/bridge invalid flag (no echo / sentinel) or below physical deadband (<= 20 mm, robot_config.h:131)
         is_front_blind = (
@@ -347,105 +322,10 @@ class ScanExplorer:
         if (is_front_blind and self.map.get_wall_state(r, c, heading) == WallState.UNKNOWN
                 and key not in self._blocked_edges and key not in self._unresolved_non_frontier):
             self._blind_looks[key] = self._blind_looks.get(key, 0) + 1
-            # Batch-7 RCA (P-A) probe closure for INTERIOR edges. After the firmware's reverse the nose is >= ~31 mm from any
-            # wall that put it into the dead zone, so a wall would echo; blind before (the back-off trigger) AND blind after
-            # the reverse therefore means no wall. Needs a real no-echo (not a <= 20 mm reading: that means the reverse did
-            # not move the nose), valid side echoes, and two fresh looks (border edges keep their immediate rule above).
-            is_no_echo = obs.front_state is not None and obs.front_state[0] == "blind"
-            is_real_no_echo = is_no_echo and obs.front_state[1] is None
-            sides_valid = (obs.side_echo is None) or any(obs.side_echo)
-            dr, dc = heading.delta
-            is_both_inside = self.map.is_inside(r, c) and self.map.is_inside(r + dr, c + dc)
-            if is_border_head_on and not is_probed:
-                sigma_axes_ok = (
-                    sigma_fa is not None
-                    and sigma_lat is not None
-                    and sigma_fa < self.fa_certain_max_sigma_mm
-                    and sigma_lat < self.lateral_untrusted_sigma_mm
-                )
-                close_front_mm = self._visit_close_front.get(heading)
-                if is_real_no_echo and effective_certain and sigma_axes_ok and sides_valid:
-                    if blanking_active or close_front_mm is not None:
-                        self._border_no_echo_looks.pop(key, None)
-                        reasons = []
-                        if close_front_mm is not None:
-                            reasons.append(f"front reading {close_front_mm:.1f} mm <= 60 mm on {heading.name} in this cell visit")
-                        if blanking_active:
-                            reasons.append("blanking heuristic active")
-                        if (here, heading) not in self._border_guard_logged:
-                            self._border_guard_logged.add((here, heading))
-                            self.edge_log.append(
-                                f"edge ({r},{c},{heading.name}) border_exit_certain_pose withheld: {'; '.join(reasons)}"
-                            )
-                    elif self._border_substitute_edge is not None and self._border_substitute_edge != key:
-                        cnt = self._border_no_echo_looks.get(key, 0) + 1
-                        self._border_no_echo_looks[key] = cnt
-                        if cnt >= 2:
-                            sr, sc, sd = self._border_substitute_edge
-                            self._border_no_echo_looks.pop(key, None)
-                            self.mark_unresolved(
-                                r, c, heading,
-                                f"second border blind candidate withheld: ({sr},{sc},{sd.name}) already promoted via border_exit_certain_pose",
-                            )
-                            self.edge_log.append(
-                                f"edge ({r},{c},{heading.name}) withheld/UNRESOLVED: border_exit_certain_pose limit (1/scan) already used on ({sr},{sc},{sd.name})"
-                            )
-                        return
-                    else:
-                        cnt = self._border_no_echo_looks.get(key, 0) + 1
-                        self._border_no_echo_looks[key] = cnt
-                        if cnt >= 2:
-                            self.map.set_wall(r, c, heading, WallState.OPEN, confidence=1.0)
-                            self._edges_ever_open.add(key)
-                            self._provisional_edges.pop(key, None)
-                            self._evidence[key] = _EdgeEvidence(
-                                wall=False, looks=cnt, disputed=False, certain_looks=cnt,
-                                updated_t=time.monotonic(), visit_cells={(r, c)},
-                            )
-                            self._border_substitute_edge = key
-                            self._border_no_echo_looks.pop(key, None)
-                            self._blind_looks.pop(key, None)
-                            self._edge_revision += 1
-                            self.edge_log.append(
-                                f"edge ({r},{c},{heading.name}) := OPEN looks={cnt} certain_looks={cnt} via border_exit_certain_pose"
-                            )
-                            return
-                else:
-                    self._border_no_echo_looks.pop(key, None)
-            if not is_border_head_on and is_both_inside and is_no_echo and sides_valid:
-                if is_probed:
-                    self._post_probe_blind[key] = self._post_probe_blind.get(key, 0) + 1
-                    if self._post_probe_blind[key] >= 2:
-                        self.map.set_wall(r, c, heading, WallState.OPEN, confidence=1.0)
-                        self._edges_ever_open.add(key)
-                        self._provisional_edges.pop(key, None)     # ZC-MARKOV: surveyed blind after the probe
-                        self._evidence[key] = _EdgeEvidence(
-                            wall=False, looks=2, disputed=False, certain_looks=2,
-                            updated_t=time.monotonic(), visit_cells={(r, c)},
-                        )
-                        self._blind_looks.pop(key, None)
-                        self._post_probe_blind.pop(key, None)
-                        return
-                elif effective_certain and self._blind_looks[key] >= 2:
-                    # FIX 1 (Round 23, seed 944486): Interior blind look fallback.
-                    # When an interior edge (both cells inside the grid) has had >= 2 blind front looks
-                    # without probe credit, pose_certain is True and heading is aligned, it resolves OPEN.
-                    # A wall one cell ahead would echo within sonar range (1200 mm > 365 mm pitch),
-                    # and FWD keeps its front check. Never applied to border edges.
-                    looks_cnt = self._blind_looks[key]
-                    self.map.set_wall(r, c, heading, WallState.OPEN, confidence=1.0)
-                    self._edges_ever_open.add(key)
-                    self._provisional_edges.pop(key, None)     # ZC-MARKOV: surveyed by the interior blind-look rule
-                    self._evidence[key] = _EdgeEvidence(
-                        wall=False, looks=looks_cnt, disputed=False, certain_looks=looks_cnt,
-                        updated_t=time.monotonic(), visit_cells={(r, c)},
-                    )
-                    self.edge_log.append(
-                        f"edge ({r},{c},{heading.name}) := OPEN looks={looks_cnt} "
-                        f"certain_looks={looks_cnt} via interior blind look (no probe credit)"
-                    )
-                    self._blind_looks.pop(key, None)
-                    return
+            # Missing echo contributes zero occupancy likelihood. Repetition and a physical
+            # back-off still do not distinguish an opening from a specular/tilted wall, so the
+            # edge remains UNKNOWN and is parked after the bounded look budget. This is the
+            # log-odds "no measurement, no update" rule, not a vote for free space.
 
         is_post_turn_close = (
             (post_turn_close or getattr(self, "post_turn_close_front_looks", 0) > 0)
@@ -564,8 +444,18 @@ class ScanExplorer:
         if wall and head_on and certain:
             self._edges_certain_head_on_looks[key] = self._edges_certain_head_on_looks.get(key, 0) + 1
 
-        # FIX B: A traversed edge can never become WALL; log a conflict and set pose provisional instead.
+        # FIX B: A traversed edge can never become WALL. A single flank classification is deliberately
+        # weaker than physical traversal (the installed side sensor can miss/flip on oblique walls), so
+        # ignore that contradiction. Only a certain head-on contradiction is strong enough to question
+        # the pose and invoke localisation. This is the binary-edge analogue of accumulating occupancy
+        # evidence instead of letting one noisy sample overwrite the posterior (Probabilistic Robotics,
+        # ch. 9: https://docs.ufpr.br/~danielsantos/ProbabilisticRobotics.pdf).
         if self.no_direct_open_to_wall and key in self._traversed_edges and wall:
+            if not head_on:
+                self.edge_log.append(
+                    f"conflict ignored: traversed edge ({r},{c},{direction.name}) had one flank WALL look; keeping OPEN"
+                )
+                return
             self.edge_log.append(
                 f"conflict: traversed edge ({r},{c},{direction.name}) observed as WALL; keeping OPEN, marking pose provisional"
             )
@@ -754,6 +644,9 @@ class ScanExplorer:
         The crossing is passable for reachability and travel planning only, and only while the map says UNKNOWN:
         any WALL, at any confidence, blocks it (planning through a suspected wall would send a FWD into it).
         False when there is nothing to bridge: the map already states the edge (OPEN or WALL, at any confidence)."""
+        dr, dc = direction.delta
+        if not self.map.is_inside(r, c) or not self.map.is_inside(r + dr, c + dc):
+            return False
         key = _edge(r, c, direction)
         state, _confidence = self.map.get_wall(r, c, direction)
         if state != WallState.UNKNOWN:
@@ -1013,8 +906,22 @@ class ScanExplorer:
             if self._blocked_edges:
                 return ScanDecision(ScanOutcome.INCOMPLETE, reason=self.reason or "forward blocked at an edge believed open")
             if self._open_unresolved():
-                # Honest end state (design question Q1): a scan with a parked edge is INCOMPLETE, never silently COMPLETE.
-                return ScanDecision(ScanOutcome.INCOMPLETE, reason=self.reason or "unresolved edges")
+                # The bounded survey itself is finished even though the sensor could not classify every edge.
+                # Keep every such edge UNKNOWN (never fabricate OPEN/WALL), expose the limitation in the terminal
+                # reason, and let downstream exploration treat UNKNOWN conservatively. This follows Nav2's
+                # recovery-tree principle of returning after bounded recoveries while retaining unknown costmap
+                # state, rather than corrupting it to force a plan:
+                # https://docs.nav2.org/jazzy/getting_started/nav2_behavior_trees/detailed_behavior_tree_walkthrough/detailed_behavior_tree_walkthrough/
+                unresolved_count = len(self._open_unresolved())
+                self.partial_complete = True
+                self.complete = True
+                return ScanDecision(
+                    ScanOutcome.COMPLETE,
+                    reason=(
+                        f"survey complete with {unresolved_count} unresolved edge(s) left UNKNOWN; "
+                        f"{self.reason or 'no occupancy evidence'}"
+                    ),
+                )
             # A reachable cell is not complete until every boundary wall has independent,
             # certain-pose confirmation. This prevents a single displaced look sealing R.
             # A2 defence: a WALL whose looks came only from uncertain poses (certain_looks < 2) may not seal R.
@@ -1170,9 +1077,14 @@ class ScanExplorer:
             # with the edge UNKNOWN (honest) rather than burn two scrub pivots on a look-back.
             targets = targets - {here}
             if not targets:
-                return ScanDecision(ScanOutcome.INCOMPLETE, reason=(
-                    f"look at ({r},{c}) deferred: every remaining pivot would cancel the previous "
-                    f"one this visit (candidates {', '.join(d.name for d in candidates)})"))
+                for direction in candidates:
+                    self.mark_unresolved(
+                        r,
+                        c,
+                        direction,
+                        "look deferred because the only remaining pivot would cancel the previous one",
+                    )
+                return self.decide(pose, trusted=trusted, pose_certain=pose_certain)
 
         # Keep the chosen frontier stable across pivots; heading-relative tie breaks used to
         # alternate between symmetric E/W targets after every TURN_180.
@@ -1203,10 +1115,9 @@ class ScanExplorer:
             _edge(r, c, d): self.map.get_wall_state(r, c, d)
             for r, c in reachable for d in Direction
         }
-        known_count = sum(
-            state != WallState.UNKNOWN or _e in self._unresolved_non_frontier
-            for _e, state in edges.items()
-        )
+        # An unresolved edge is deliberately still UNKNOWN; do not inflate the public
+        # known-edge count just because its bounded look budget was exhausted.
+        known_count = sum(state != WallState.UNKNOWN for state in edges.values())
         return {
             "coverage_pct": round(100.0 * surveyed / len(reachable), 2),
             "frontier_count": frontier_count,

@@ -36,7 +36,6 @@ from .types import (
     WallState,
 )
 from .maze_map import MazeMap
-from .repo_paths import ACOUSTIC_MODEL_DEFAULT
 from .pose_tracker import PoseTracker
 from .flood_fill import flood_fill, INF
 from .scan_explorer import ScanExplorer, ScanOutcome, rear_anchor_source_range, reanchor_blind_step
@@ -85,6 +84,12 @@ TERMINAL = {
 
 _DIRS = (Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST)
 
+# A translated Markov recovery may outlive a contradiction attached to its old pose. At
+# exhaustion, accept the translated tracker pose only with a strong current posterior and
+# a non-contradicting current observation; it remains provisional until a physical anchor.
+_MARKOV_TRANSLATED_EXHAUSTION_MIN_P = 0.80
+_MARKOV_TRANSLATED_EXHAUSTION_MIN_RATIO = 8.0
+
 
 @dataclass
 class _TrailEntry:
@@ -96,6 +101,12 @@ class _TrailEntry:
 OBSTACLE_REASON = 1  # PrimitiveFailReason.OBSTACLE_BLOCKED
 TRAVEL_UNVERIFIED_REASON = 7  # Whole-move blind FWD. Escape may track an estimated cell.
 MIN_RELOC_EVIDENCE = 4   # confident wall comparisons needed before a relocalisation is trusted
+DEFAULT_RECOVERY_ATTEMPTS = 4
+MAX_OBSTACLE_RECOVERY_STOPS = 8
+# A FWD that cannot leave its cell (no travel, blocker inside this cell) this many times in a row from the same
+# believed pose: the world says the edge ahead is closed, whatever the map believed (owner report 2026-12-09:
+# Escape drove into the same wall again and again, showing "running" while the car stood still).
+STUCK_BLOCKS_TO_WALL = 2
 
 # Partial-travel ruler after a failed FWD (see Navigator.commit). The front sonar measured
 # at rest before and after the failed move gives the distance actually driven; the post
@@ -118,7 +129,7 @@ class Navigator:
         start_pose: Pose,
         goal_cells: Optional[Iterable[Tuple[int, int]]] = None,
         exit_confirmations: int = 2,
-        max_failures: int = 2,
+        max_failures: int = DEFAULT_RECOVERY_ATTEMPTS,
         use_absolute_heading: bool = False,
         trail_len: int = 8,
         exit_echo_near_mm: float = 400.0,
@@ -132,9 +143,16 @@ class Navigator:
         reanchor_lateral_verify: bool = True,
         post_turn_close_front: Optional[bool] = None,
         fa_certain_max_sigma_mm: float = 90.0,
+        scan_turn_retry_limit: int = 3,
+        cell_pitch_mm: float = 365.0,
+        gap_shift_mm: float = 0.0,
         **kwargs,
     ):
         self.map = maze_map
+        # Owner geometry (core/geometry.py, 2026-12-09): the pitch and how much farther a centred robot is from
+        # this cell's own walls than in the 350 mm reference maze. Every "near wall" reading below adds the shift.
+        self._cell_pitch_mm = float(cell_pitch_mm)
+        self._gap_shift_mm = float(gap_shift_mm)
         self.mode = NavMode(mode)
         self.scan = scan
         self.pose_certain: bool = True
@@ -146,9 +164,7 @@ class Navigator:
         raw_post_turn = kwargs.get("post_turn_close_front", post_turn_close_front)
         self.post_turn_close_front = bool(self.reanchor_lateral_verify if raw_post_turn is None else raw_post_turn)
         self.fa_certain_max_sigma_mm = float(kwargs.get("fa_certain_max_sigma_mm", fa_certain_max_sigma_mm))
-        self.ml_acoustic_model_path = kwargs.get("ml_acoustic_model_path", ACOUSTIC_MODEL_DEFAULT)
-        self.ml_acoustic_weight = float(kwargs.get("ml_acoustic_weight", 0.0))
-        self.ml_acoustic_shadow = bool(kwargs.get("ml_acoustic_shadow", False))
+        self.scan_turn_retry_limit = max(0, int(kwargs.get("scan_turn_retry_limit", scan_turn_retry_limit)))
         if self.mode == NavMode.SCAN and (scan is None or scan.map is not maze_map):
             raise ValueError("SCAN needs a ScanExplorer on the navigation map")
         self.known_only = known_only
@@ -185,6 +201,7 @@ class Navigator:
         self._needs_obs = True   # never move on a cell without a fresh observation of it
         self._resync_waits = 0
         self._retry: Optional[PlannedAction] = None
+        self._scan_failed_turn: Optional[Tuple[PlannedAction, Direction]] = None
         self.fault_reason = ""
         self.wants_reobserve = False   # caller should wait for a FRESH CellObs and call step again
         self.replans = 0
@@ -195,7 +212,9 @@ class Navigator:
         self._trail_len = trail_len
         self.relocalizations = 0
         self._fwd_hyp = False             # last failure was a FWD: resolve moved/not-moved from evidence
+        self._fwd_candidate: Optional[Pose] = None
         self.obstacle_blocks = 0
+        self._stuck_blocks: Dict[Tuple[int, int, Direction], int] = {}
         # Partial-travel diagnostics after a failed FWD (front-range ruler / map bands; see commit()).
         self.partial_travel = {
             "measured": 0,      # ruler usable: pose decided from it
@@ -211,6 +230,8 @@ class Navigator:
         self._arrival_looks = 0
         self._arrival_matches = 0
         self._last_score = (0, 0)         # (matches, mismatches) of the newest obs vs the map BEFORE update
+        self._fresh_front_blocked = False  # final stationary safety gate before a FWD
+        self._contradiction_rechecks = 0
         self._confirm_stage = 0           # 0/1 = drive the two clear-out cells, 2 = sample side sonars
         self._conf_ok = 0
         self._conf_bad = 0
@@ -219,7 +240,6 @@ class Navigator:
         self.unverified_fwd = 0
         self.pose_provisional = False
         self._possible_cells: Set[Tuple[int, int]] = set()
-        self._cell_pitch_mm = 365.0
         self.markov_log: List[str] = []
         # Why-feed outbox (Smart Core V2 L4): plain-data events of the Markov recovery, drained by the brain
         # after step() and turned into decision records. Logging only: nothing in this file reads it.
@@ -232,9 +252,11 @@ class Navigator:
         self._markov_refused_headings: Set[Direction] = set()
         self._last_anchor_t: float = time.monotonic()
         self._markov_demotion_count: int = 0
+        self._markov_corrected_pose_needs_anchor: bool = False
         self.clamped_recentre_looks: int = 0
         self.post_turn_close_front_looks: int = 0
         self._exhaustion_fallback_active: bool = False
+        self._weak_wall_recoveries = 0
         self.two_hypothesis_marker: Optional[Set[Tuple[int, int]]] = None
         self.sigma_fa: float = 25.0
         self.sigma_lat: float = 5.0
@@ -265,6 +287,7 @@ class Navigator:
         self._exhaustion_fallback_active = False
         self._markov_refusals = 0
         self._markov_refused_headings = set()
+        self._markov_corrected_pose_needs_anchor = False
         self.two_hypothesis_marker = None
         if getattr(self, "scan", None) is not None:
             self.scan.pose_provisional = False
@@ -297,6 +320,10 @@ class Navigator:
         if self.mode != NavMode.SCAN or self.scan is None:
             return
         pose = self.pose
+        target = pose.forward()
+        if not self.map.is_inside(pose.r, pose.c) or not self.map.is_inside(target.r, target.c):
+            self._scan_incomplete("scan move left the configured maze bounds")
+            return
         self.scan.record_provisional_traversal(pose.r, pose.c, pose.heading, why="unverified travel")
 
     # -- accessors ---------------------------------------------------------
@@ -556,7 +583,7 @@ class Navigator:
         return sorted(
             (k for k, n in self._exit_seen.items()
              if n >= self.exit_confirmations
-             and self.map.get_wall_state(*k[:2], k[2]) == WallState.OPEN),
+             and self.map.get_wall_state(*k[:2], k[2]) != WallState.WALL),
             key=lambda k: (k[0], k[1], int(k[2])),
         )
 
@@ -570,12 +597,18 @@ class Navigator:
                 continue
             key = (p.r, p.c, d)
             seen_now.add(key)
-            if is_wall is True or self.map.get_wall_state(p.r, p.c, d) == WallState.WALL:
+            if is_wall is True:
                 self._exit_seen[key] = 0
-                self.map.set_wall(p.r, p.c, d, WallState.WALL)
+                self.map.add_wall_evidence(p.r, p.c, d, True, weight=2)
             elif is_wall is False or is_wall is None:
                 self._exit_seen[key] = self._exit_seen.get(key, 0) + 1
-                self.map.set_wall(p.r, p.c, d, WallState.OPEN)
+                # No echo is exit-candidate evidence, never OPEN map evidence. A
+                # classified OPEN is fused reversibly instead of set_wall()'s
+                # 20-vote lock. Binary Bayes/log-odds mapping likewise adds each
+                # inverse-sensor observation rather than replacing the posterior:
+                # https://courses.cs.washington.edu/courses/cse571/12wi/slides/07-occupancy-mapping.pdf
+                if is_wall is False:
+                    self.map.add_wall_evidence(p.r, p.c, d, False, weight=2)
 
     def _border_open_unconfirmed(self) -> Set[Tuple[int, int]]:
         """Perimeter cells whose border edge is UNKNOWN or open-but-unconfirmed."""
@@ -594,6 +627,15 @@ class Navigator:
     def _action_toward(self, d: Direction) -> PlannedAction:
         h = self.pose.heading
         if d == h:
+            if self._fresh_front_blocked:
+                # A side flip can leave this edge UNKNOWN after the first correct front
+                # observation. Optimistic flood-fill may still prefer it, but the final
+                # stationary front look is a hard motion gate: wait and re-plan.
+                # Sources: https://docs.nav2.org/jazzy/getting_started/nav2_behavior_trees/detailed_behavior_tree_walkthrough/detailed_behavior_tree_walkthrough/
+                # https://ieee.ics.uci.edu/micromouse/floodfill.html
+                self._needs_obs = True
+                self.wants_reobserve = True
+                return PlannedAction(Primitive.HALT)
             return PlannedAction(Primitive.FWD_CELL, 1)
         if d == h.turn_left():
             return PlannedAction(Primitive.TURN_L90)
@@ -629,17 +671,53 @@ class Navigator:
                 self.needs_resync = False
                 self._resync_waits = 0
                 self._needs_obs = False
+                self._fresh_front_blocked = obs.walls.get("F") is True
                 inside = self.map.is_inside(self.pose.r, self.pose.c)
                 if self._fwd_hyp and inside:
-                    # A failed FWD is ambiguous: did the robot move one cell or not? Decide from evidence.
-                    self._fwd_hyp = False
+                    # A failed FWD is ambiguous: did the robot move one cell or not?
+                    # Require the forward-cell pattern twice; one noisy look cannot
+                    # silently advance the belief (Probabilistic Robotics, ch. 8:
+                    # https://docs.ufpr.br/~danielsantos/ProbabilisticRobotics.pdf).
                     fwd = self.pose.forward()
                     if self.map.is_inside(fwd.r, fwd.c):
                         mb, mmb = self._score(self.pose, obs.walls)
                         mf, mmf = self._score(fwd, obs.walls)
                         if (mf - 3 * mmf) > (mb - 3 * mmb):
-                            self.tracker.set_pose(fwd)
-                            self._retry = None
+                            fwd_utility = mf - 3 * mmf
+                            unique = mf >= 1 and all(
+                                (r, c) == (fwd.r, fwd.c)
+                                or (lambda s: s[0] - 3 * s[1])(
+                                    self._score(Pose(r, c, fwd.heading), obs.walls)
+                                ) < fwd_utility
+                                for r in range(self.map.height)
+                                for c in range(self.map.width)
+                            )
+                            if self._fwd_candidate == fwd:
+                                if not unique:
+                                    self._fwd_hyp = False
+                                    self._fwd_candidate = None
+                                    self._retry = None
+                                    self._discard_soft_map_evidence()
+                                    self.fault_reason = (
+                                        "position uncertain after failed FWD: fresh wall pattern "
+                                        "matches more than one cell")
+                                    return self._halt(NavStatus.LOST)
+                                source = self.pose
+                                self.tracker.set_pose(fwd)
+                                self._retry = None
+                                self._fwd_hyp = False
+                                self._fwd_candidate = None
+                                self.unverified_fwd += 1
+                                if self.mode == NavMode.A_TO_B:
+                                    self._arrival_source = source
+                            else:
+                                self._fwd_candidate = fwd
+                                self.needs_resync = True
+                                self.wants_reobserve = True
+                                return PlannedAction(Primitive.HALT)
+                        else:
+                            self._fwd_hyp = False
+                            self._fwd_candidate = None
                 self._fwd_hyp = False
                 if self.status == NavStatus.CONFIRMING_EXIT:
                     return self._step_confirm_exit(obs)
@@ -654,6 +732,9 @@ class Navigator:
                         self._record_exit_evidence(obs)
                 self._push_trail(obs)
                 retry, self._retry = self._retry, None
+                if (retry is not None and retry.primitive == Primitive.FWD_CELL
+                        and obs.walls.get("F") is True):
+                    retry = None  # fresh wall: re-plan; never blindly repeat the translation
                 if retry is not None:
                     return retry          # re-sensed with a STOP: retry the SAME primitive once
                 obs = None
@@ -675,9 +756,17 @@ class Navigator:
 
         if obs is not None:
             self._needs_obs = False
+            self._fresh_front_blocked = obs.walls.get("F") is True
             if (self.use_absolute_heading and obs.heading is not None
                     and obs.heading != self.pose.heading and self.map.is_inside(self.pose.r, self.pose.c)):
-                self.tracker.set_pose(Pose(self.pose.r, self.pose.c, obs.heading))  # gyro-absolute heading wins
+                self.tracker.set_pose(Pose(self.pose.r, self.pose.c, obs.heading))  # look heading: gyro cardinal, already arbitrated by the sonars in the node
+            if not self.map.is_inside(self.pose.r, self.pose.c):
+                # Only ESCAPE's explicit EXITING/CONFIRMING states may operate
+                # beyond the grid, and those states returned above. A failed scan
+                # can otherwise hand A_TO_B an outside pose; fail closed instead of
+                # indexing MazeMap with a negative cell.
+                self.fault_reason = "position outside the configured maze grid"
+                return self._halt(NavStatus.LOST)
             self._reconfirm_provisional_pose(obs)
             if self.pose_provisional:
                 return self._step_provisional(obs)
@@ -685,11 +774,33 @@ class Navigator:
             self._push_trail(obs)
             if not self.tracker.validate_observation(self.map, obs):
                 # Never overwrite the map from contradictions: first try to re-find our cell.
-                if self.relocalize():
+                if self._contradiction_rechecks == 0:
+                    # One noisy look cannot end autonomy. Stop, discard the
+                    # accumulated LOST latch, and require an independent stationary
+                    # observation before relocalising or stopping.
+                    self._contradiction_rechecks = 1
+                    self.tracker.reset_lost()
+                    self._needs_obs = True
+                    self.wants_reobserve = True
+                    return PlannedAction(Primitive.HALT)
+                if self.pose_certain and not self.pose_provisional:
+                    # A chain of verified whole-cell primitives (or a zero-travel
+                    # front ruler after failure) is stronger discrete-position
+                    # evidence than a repeated local wall pattern.  Corridors often
+                    # contain identical patterns, so translating an anchored pose here
+                    # creates a silent one-cell offset.  Keep the pose and let the
+                    # normal reversible map update below revise soft sonar evidence;
+                    # the fresh-front gate still prevents motion into a reported wall.
+                    self.tracker.reset_lost()
+                    self._contradiction_rechecks = 0
+                elif self.relocalize():
                     self._last_score = self._score(self.pose, obs.walls)
+                    self._contradiction_rechecks = 0
                 else:
                     self.fault_reason = "pose lost: no cell is consistent with recent observations"
                     return self._halt(NavStatus.LOST)
+            else:
+                self._contradiction_rechecks = 0
             if (self.mode == NavMode.A_TO_B and (self.pose.r, self.pose.c) in self.goal_cells
                     and self._last_score == (0, 0) and self.unverified_fwd > 0):
                 # A first look at the disputed cell must not create its own map evidence.
@@ -705,6 +816,11 @@ class Navigator:
             return self._step_a_to_b(here)
         return self._step_escape(here)
 
+    @property
+    def _front_stop_mm(self) -> float:
+        """Centred front reading before a wall in the owner's maze (FRONT_STOP_MM + the gap shift)."""
+        return PARTIAL_FRONT_STOP_MM + self._gap_shift_mm
+
     def _step_markov_recovery(self, obs: CellObservation) -> PlannedAction:
         if self._markov_localizer is None:
             from .markov_localizer import MarkovGridLocalizer
@@ -712,10 +828,8 @@ class Navigator:
                 self.map.height,
                 self.map.width,
                 cell_pitch_mm=self._cell_pitch_mm,
+                gap_shift_mm=self._gap_shift_mm,
                 far_echo_k0_two_hypothesis=self.far_echo_k0_two_hypothesis,
-                ml_acoustic_model_path=self.ml_acoustic_model_path,
-                ml_acoustic_weight=self.ml_acoustic_weight,
-                ml_acoustic_shadow=self.ml_acoustic_shadow,
             )
             self._markov_localizer.initialize_prior(
                 believed_pose=self.pose,
@@ -777,6 +891,15 @@ class Navigator:
             self.pose_provisional = False
             self.pose_certain = True
             self.mark_anchor()
+            if pose_moved and self.mode == NavMode.SCAN and self.scan is not None:
+                # A Markov correction identifies the best discrete cell, but it is not an independent physical
+                # anchor. Keep subsequent looks and traversals provisional until front/side geometry re-anchors
+                # this pose; otherwise one wrong correction can write a chain of false OPEN edges.
+                self.pose_provisional = True
+                self.pose_certain = False
+                self._exhaustion_fallback_active = True
+                self._markov_corrected_pose_needs_anchor = True
+                self.scan.pose_provisional = True
             self._reset_markov_recovery()
             self.markov_log.append(
                 f"[MARKOV] Pose resolved to ({candidate_pose.r},{candidate_pose.c},{candidate_pose.heading.label}) "
@@ -807,16 +930,34 @@ class Navigator:
             best_pose, p1, p2, ratio = self._markov_localizer.best_hypothesis()
             is_belief = (best_pose == self.pose or (self._markov_localizer._believed_pose is not None and best_pose == self._markov_localizer._believed_pose))
             contradicted = getattr(self._markov_localizer, "_belief_contradicted", False)
+            current_contradicted = False
             if obs is not None:
                 c = self._markov_localizer.contradicts_confirmed_wall(best_pose, obs, self.map, scan_evidence)
                 if c is True or c == "hard":
-                    contradicted = True
+                    current_contradicted = True
+            # `_belief_contradicted` is intentionally sticky during a stationary recovery,
+            # but after an executed translation it describes the pre-translation pose. Do
+            # not let that stale bit veto a strongly concentrated posterior at the tracker
+            # pose when the fresh observation agrees. This is a measurement-update gate,
+            # not a map-writing authority: the continuation below remains provisional until
+            # front geometry physically re-anchors it (Probabilistic Robotics, ch. 7-8):
+            # https://docs.ufpr.br/~danielsantos/ProbabilisticRobotics.pdf
+            translated_recovery = getattr(self, "_markov_translations", 0) > 0
+            recovered_after_translation = (
+                translated_recovery
+                and is_belief
+                and not current_contradicted
+                and p1 >= _MARKOV_TRANSLATED_EXHAUSTION_MIN_P
+                and ratio >= _MARKOV_TRANSLATED_EXHAUSTION_MIN_RATIO
+            )
+            contradicted = current_contradicted or (contradicted and not recovered_after_translation)
 
             gave_up = {
                 "event": "MARKOV_GAVE_UP", "steps": steps_done, "of": max_steps,
                 "belief": (p1, p2), "ratio": ratio,
                 "best": (best_pose.r, best_pose.c, best_pose.heading.label),
                 "belief_is_best": bool(is_belief), "contradicted": bool(contradicted),
+                "recovered_after_translation": bool(recovered_after_translation),
             }
             if is_belief and not contradicted:
                 self._note_why(dict(gave_up, outcome="CONTINUE_PROVISIONAL"))
@@ -916,11 +1057,36 @@ class Navigator:
         return self._step_scan_continue(obs)
 
     def _step_scan_continue(self, obs: CellObservation) -> PlannedAction:
+        failed_turn = self._scan_failed_turn
         if self.use_absolute_heading and obs.heading is not None and obs.heading != self.pose.heading:
             self.tracker.set_pose(Pose(self.pose.r, self.pose.c, obs.heading))
         self._needs_obs = False
         self.needs_resync = False
         self._retry = None
+        if failed_turn is not None:
+            action, start_heading = failed_turn
+            self._scan_failed_turn = None
+            if not self.use_absolute_heading or obs.heading is None:
+                self.pose_provisional = True
+                return self._scan_incomplete("position uncertain after scan turn failed without absolute heading")
+            expected_heading = {
+                Primitive.TURN_L90: start_heading.turn_left(),
+                Primitive.TURN_R90: start_heading.turn_right(),
+                Primitive.TURN_180: start_heading.turn_180(),
+            }[action.primitive]
+            if obs.heading == start_heading:
+                # The stationary gyro look proves that the failed primitive did not change cardinal heading.
+                # Retry once, bounded by max_failures in commit(). Nav2 likewise uses bounded recovery/retry
+                # after an execution failure: https://docs.nav2.org/behavior_trees/overview/nav2_specific_nodes.html
+                return action
+            # DONE may be lost after the physical turn. The absolute cardinal is authoritative, so retain it and
+            # re-plan instead of repeating a turn that already happened. Markov localisation similarly updates
+            # heading belief from each measurement: https://publications.ri.cmu.edu/pub_files/pub1/fox_dieter_1999_3/fox_dieter_1999_3.pdf
+            self.consecutive_failures = 0
+            if obs.heading != expected_heading:
+                self.markov_log.append(
+                    f"[SCAN] failed turn ended at measured heading {obs.heading.label}, "
+                    f"not requested {expected_heading.label}; re-planning from the measured cardinal")
         if self._fwd_hyp:
             self.pose_provisional = True
             return self._scan_incomplete("position uncertain after a failed scan move")
@@ -935,11 +1101,10 @@ class Navigator:
         assert self.scan is not None
         if self.pose_provisional and obs is not None:
             fore_aft_ok = self._fore_aft_anchor_verified((self.pose.r, self.pose.c), self.pose.heading, obs, sigma_fa=getattr(self, "sigma_fa", 25.0))
-            if fore_aft_ok and self._lateral_ok_for_reanchor((self.pose.r, self.pose.c), self.pose.heading, obs):
-                self.pose_provisional = False
-                self.unverified_fwd = 0
-                if self.scan is not None:
-                    self.scan.pose_provisional = False
+            if (fore_aft_ok
+                    and not self._markov_corrected_pose_needs_anchor
+                    and self._lateral_ok_for_reanchor((self.pose.r, self.pose.c), self.pose.heading, obs)):
+                self.mark_anchor()
         has_hyp_marker = (
             bool(getattr(self, "two_hypothesis_marker", None))
             if self.far_echo_k0_two_hypothesis
@@ -991,6 +1156,8 @@ class Navigator:
         decision = self.scan.decide(self.pose, pose_certain=effective_certain)
         self.last_scan_decision = decision
         if decision.outcome == ScanOutcome.COMPLETE:
+            if decision.reason:
+                self.fault_reason = decision.reason
             return self._halt(NavStatus.SCAN_COMPLETE)
         if decision.outcome == ScanOutcome.INCOMPLETE:
             return self._scan_incomplete(decision.reason)
@@ -1010,7 +1177,7 @@ class Navigator:
         right_st = self.map.get_wall_state(cell[0], cell[1], heading.turn_right())
         left_wall = True if left_st == WallState.WALL else (False if left_st == WallState.OPEN else None)
         right_wall = True if right_st == WallState.WALL else (False if right_st == WallState.OPEN else None)
-        side_check = centred_side_ranges(side_l, side_r, 100.0, left_wall, right_wall)
+        side_check = centred_side_ranges(side_l, side_r, 100.0 + self._gap_shift_mm, left_wall, right_wall)
         if side_check is False:
             return False
         if not self.reanchor_lateral_verify:
@@ -1042,7 +1209,7 @@ class Navigator:
         if front_mm <= 0.0 or not math.isfinite(front_mm):
             return False
 
-        band_params = FrontBandParams(nominal_mm=PARTIAL_FRONT_STOP_MM, pitch_mm=self._cell_pitch_mm)
+        band_params = FrontBandParams(nominal_mm=self._front_stop_mm, pitch_mm=self._cell_pitch_mm)
         cls = classify_front_reading(front_mm, band_params)
         if cls in (FrontClass.DEAD, FrontClass.AMBIGUOUS):
             return False
@@ -1058,7 +1225,7 @@ class Navigator:
         if not self.map.is_inside(curr_r, curr_c):
             return False
 
-        k = max(0, int(round((front_mm - PARTIAL_FRONT_STOP_MM) / self._cell_pitch_mm)))
+        k = max(0, int(round((front_mm - self._front_stop_mm) / self._cell_pitch_mm)))
         r, c = curr_r, curr_c
         for hop in range(k + 1):
             st, conf = self.map.get_wall(r, c, heading)
@@ -1073,7 +1240,7 @@ class Navigator:
                 if st == WallState.OPEN and conf >= 0.8:
                     return False
                 if st == WallState.WALL and conf >= 0.8:
-                    expected_mm = PARTIAL_FRONT_STOP_MM + k * self._cell_pitch_mm
+                    expected_mm = self._front_stop_mm + k * self._cell_pitch_mm
                     if abs(front_mm - expected_mm) > allowed_tol:
                         return False
 
@@ -1095,7 +1262,7 @@ class Navigator:
         if rear is not None and rear[0] == "echo" and obs.heading == probe_heading:
             cell = reanchor_blind_step(
                 self.map, source, rear[1], pitch_mm=self._cell_pitch_mm,
-                front_stop_mm=PARTIAL_FRONT_STOP_MM,
+                front_stop_mm=self._front_stop_mm,
                 tolerance_mm=min(PARTIAL_BAND_MM, self._cell_pitch_mm / 3),
             )
         if cell is None:
@@ -1229,7 +1396,7 @@ class Navigator:
         self.pose_provisional = True
         source = self._arrival_source
         if source is None or source.forward() != self.pose or rear_anchor_source_range(
-            self.map, source, pitch_mm=self._cell_pitch_mm, front_stop_mm=PARTIAL_FRONT_STOP_MM,
+            self.map, source, pitch_mm=self._cell_pitch_mm, front_stop_mm=self._front_stop_mm,
         ) is None:
             return self._refuse_arrival("unverified travel into unmapped goal cell")
         self._arrival_probe = True
@@ -1253,7 +1420,7 @@ class Navigator:
         if obs.heading == heading and obs.front_state and obs.front_state[0] == "echo":
             cell = reanchor_blind_step(
                 self.map, source, obs.front_state[1], pitch_mm=self._cell_pitch_mm,
-                front_stop_mm=PARTIAL_FRONT_STOP_MM,
+                front_stop_mm=self._front_stop_mm,
                 tolerance_mm=min(PARTIAL_BAND_MM, self._cell_pitch_mm / 3),
             )
         if cell == (source.r, source.c):
@@ -1275,9 +1442,9 @@ class Navigator:
     def _step_a_to_b(self, here: Tuple[int, int]) -> PlannedAction:
         if here in self.goal_cells:
             m, mm = self._last_score
+            if self.unverified_fwd > 0:
+                return self._begin_arrival_probe()
             if mm == 0:
-                if m == 0 and self.unverified_fwd > 0:
-                    return self._begin_arrival_probe()
                 self._arrival_pending = False
                 return self._halt(NavStatus.ARRIVED)
             if not self._arrival_pending:
@@ -1305,10 +1472,18 @@ class Navigator:
             self.status = NavStatus.EXITING
             return self._action_toward(self.exit_edge[2])
 
-        # Candidate exit right here that needs one more fresh look.
+        # Candidate exit right here that needs one more fresh look.  A no-echo
+        # observation deliberately leaves the map edge UNKNOWN, but it is still
+        # exit-candidate evidence and must be re-sampled before driving away.
         for d in self.map.border_edges(r, c):
-            if (self.map.get_wall_state(r, c, d) == WallState.OPEN
+            if (self.map.get_wall_state(r, c, d) != WallState.WALL
+                    and self._exit_seen.get((r, c, d), 0) > 0
                     and self._exit_seen.get((r, c, d), 0) < self.exit_confirmations):
+                if d == self.pose.heading.turn_180():
+                    # L/F/R cannot re-observe an edge directly behind the car.
+                    # Face the candidate instead of waiting forever for evidence
+                    # that the current sensor geometry can never produce.
+                    return PlannedAction(Primitive.TURN_180)
                 self.wants_reobserve = True
                 return PlannedAction(Primitive.HALT)
 
@@ -1325,14 +1500,74 @@ class Navigator:
         targets = self._border_open_unconfirmed()
         targets.discard(here)  # everything observable here has been observed
         if not targets:
+            if self._clear_weak_wall_evidence():
+                targets = self._border_open_unconfirmed()
+                targets.discard(here)
+        if not targets:
             return self._halt(NavStatus.NO_EXIT)
         return self._descend(here, targets, NavStatus.NO_EXIT)
+
+    def _clear_weak_wall_evidence(self) -> bool:
+        """Demote soft sensor WALLs once before declaring no route/exit.
+
+        A 2% side-class flip can otherwise seal a connected maze forever.  This is
+        bounded map-layer clearing, analogous to Nav2's clear-and-replan recovery;
+        it never authorizes blind motion because a fresh front WALL still gates FWD.
+        The recovery may demote even a high-confidence wall: in an incomplete/old
+        scanned map there is no provenance bit distinguishing a 20-vote sensor error
+        from an explicit wall. Motion remains safe because every FWD is independently
+        gated by the fresh front observation, and this recovery is bounded.
+
+        Sources: https://docs.nav2.org/jazzy/getting_started/nav2_behavior_trees/detailed_behavior_tree_walkthrough/detailed_behavior_tree_walkthrough/
+        https://ieeexplore.ieee.org/document/9096193
+        """
+        recovery_budget = self.max_failures * (self.map.height + self.map.width)
+        if self.known_only or self._weak_wall_recoveries >= recovery_budget:
+            return False
+        changed = False
+        seen: Set[int] = set()
+        for r in range(self.map.height):
+            for c in range(self.map.width):
+                for direction in Direction:
+                    edge = self.map._get_edge_ref(r, c, direction)
+                    if id(edge) in seen:
+                        continue
+                    seen.add(id(edge))
+                    if edge.state == WallState.WALL:
+                        edge.state = WallState.UNKNOWN
+                        edge.confidence = 0.0
+                        changed = True
+        if changed:
+            self._weak_wall_recoveries += 1
+        return changed
+
+    def _discard_soft_map_evidence(self) -> None:
+        """Drop reversible sensor-only states when the cell assignment is unresolved.
+
+        Once two cells remain equally plausible, retaining observations assigned
+        since the failed move can preserve a wrong wall/open in the wrong cell.
+        Explicit/verified edges carry the 20-vote anchor and remain intact.
+        """
+        seen: Set[int] = set()
+        for r in range(self.map.height):
+            for c in range(self.map.width):
+                for direction in Direction:
+                    edge = self.map._get_edge_ref(r, c, direction)
+                    if id(edge) in seen:
+                        continue
+                    seen.add(id(edge))
+                    if max(edge.wall_votes, edge.open_votes) < 20:
+                        edge.state = WallState.UNKNOWN
+                        edge.confidence = 0.0
 
     def _descend(self, here, targets, fail_status, quiet=False) -> PlannedAction:
         """One step down the optimistic flood-fill gradient toward ``targets``."""
         dist = flood_fill(self.map, set(targets), treat_unknown_as_open=not self.known_only)
         d_here = dist.get(here, INF)
         if d_here == INF or d_here == 0:
+            if d_here == INF and fail_status in (NavStatus.NO_EXIT, NavStatus.UNREACHABLE):
+                if self._clear_weak_wall_evidence():
+                    return self._descend(here, targets, fail_status, quiet=quiet)
             if quiet:
                 return PlannedAction(Primitive.HALT)
             return self._halt(fail_status)
@@ -1374,8 +1609,11 @@ class Navigator:
         ruler: Optional[float] = None
         if pre_front_mm is not None and post_front_mm is not None:
             t = pre_front_mm - post_front_mm
-            if t >= -PARTIAL_TRAVEL_MARGIN_MM:      # a small negative is noise
-                ruler = max(0.0, t)
+            # A failed forward command cannot create negative forward travel.
+            # Therefore a larger post range is a noisy measurement of zero travel,
+            # not missing evidence; discarding it lets repeated corridor patterns
+            # falsely advance the pose.  Clamp the one-sided motion model at zero.
+            ruler = max(0.0, t)
         band = (self._decide_from_map_bands(post_front_mm, cell_pitch_mm)
                 if post_front_mm is not None else None)
         if ruler is not None and band is not None:
@@ -1407,10 +1645,14 @@ class Navigator:
             return True, advanced, ruler
         if band is not None:
             self.partial_travel["map_band"] += 1
-            if band == 1 and not self._advance_belief(1, "map front bands"):
-                return False, None, None
-            self.partial_travel["advanced" if band else "same_cell"] += 1
-            return True, band, None
+            if band == 0:
+                self.partial_travel["same_cell"] += 1
+                return True, 0, None
+            # A post-only band cannot distinguish real partial travel from a
+            # wrong/old map wall. Preserve both cells and resolve from fresh
+            # stationary looks before writing either cell or driving again.
+            self.partial_travel["unmeasured"] += 1
+            return False, None, None
         self.partial_travel["unmeasured"] += 1
         # No usable ruler (telemetry dead / no echo) and no confident bands: keep the
         # conservative not-moved belief. Score-based advancing proved noise-fragile here
@@ -1461,7 +1703,7 @@ class Navigator:
             if st == WallState.UNKNOWN or conf < 0.8:
                 return None
             if st == WallState.WALL:
-                centre = PARTIAL_FRONT_STOP_MM + k * cell_pitch_mm
+                centre = self._front_stop_mm + k * cell_pitch_mm
                 return centre - PARTIAL_BAND_MM, centre + PARTIAL_BAND_MM
         return None
 
@@ -1515,6 +1757,24 @@ class Navigator:
         # records edges. The caller just skips counting this move as unverified.
         return ok, side, pre_val, post_val
 
+    def _note_stuck_block(self, key, travelled_mm: Optional[float], post_front_mm: Optional[float],
+                          cell_pitch_mm: float) -> None:
+        """Repeated zero-travel OBSTACLE blocks from one believed pose close the edge ahead (STUCK_BLOCKS_TO_WALL).
+        Enough wall votes are added to outvote the stale OPEN, so the planner takes another route instead of
+        re-commanding the same FWD until MAX_OBSTACLE_RECOVERY_STOPS faults the run."""
+        stuck = (travelled_mm is not None and travelled_mm <= PARTIAL_TRAVEL_MARGIN_MM
+                 and post_front_mm is not None and post_front_mm < self._front_stop_mm + cell_pitch_mm / 2)
+        if not stuck:
+            self._stuck_blocks.pop(key, None)
+            return
+        self._stuck_blocks[key] = self._stuck_blocks.get(key, 0) + 1
+        r, c, heading = key
+        if self._stuck_blocks[key] < STUCK_BLOCKS_TO_WALL or not self.map.is_inside(r, c):
+            return
+        edge = self.map._get_edge_ref(r, c, heading)
+        self.map.add_wall_evidence(r, c, heading, True, weight=max(2, edge.open_votes - edge.wall_votes + 1))
+        self._exit_seen[key] = 0
+
     def _vote_blocked_edge(self, start_pose: Pose, advanced: Optional[int],
                            travelled_mm: Optional[float], post_front_mm: Optional[float],
                            cell_pitch_mm: float, cells: int) -> None:
@@ -1541,8 +1801,8 @@ class Navigator:
         if not self.map.is_inside(start_pose.r, start_pose.c):
             return
         implied = travelled_mm + post_front_mm
-        k = int((implied - PARTIAL_FRONT_STOP_MM + cell_pitch_mm / 2) // cell_pitch_mm)
-        residual = abs(implied - (PARTIAL_FRONT_STOP_MM + k * cell_pitch_mm))
+        k = int((implied - self._front_stop_mm + cell_pitch_mm / 2) // cell_pitch_mm)
+        residual = abs(implied - (self._front_stop_mm + k * cell_pitch_mm))
         if not ((advanced or 0) <= k <= cells - 1 and residual <= PARTIAL_BAND_MM):
             return
         target = start_pose.forward(k)
@@ -1550,8 +1810,9 @@ class Navigator:
             return
         if k == 0 and (not self._trail or self._trail[-1].walls.get("F") is not True):
             return    # no wall was seen at that edge before moving: the blocker appeared inside the cell
-        if self.map.get_wall_state(target.r, target.c, start_pose.heading) == WallState.OPEN:
-            return    # observed open before: a collision never outvotes real observations
+        # A geometrically verified edge stop is new direct evidence and must be
+        # allowed to reverse an earlier false OPEN posterior. The guards above
+        # exclude interior obstacles and edges already crossed by the robot.
         self.map.add_wall_evidence(target.r, target.c, start_pose.heading, True, weight=2)
         self._exit_seen[(target.r, target.c, start_pose.heading)] = 0   # never confirm an exit through a blocker
 
@@ -1631,7 +1892,7 @@ class Navigator:
     # -- execution feedback -------------------------------------------------
     def commit(self, action: PlannedAction, success: bool, reason: str = "", link_lost: bool = False,
                reason_code: Optional[int] = None, pre_front_mm: Optional[float] = None,
-               post_front_mm: Optional[float] = None, cell_pitch_mm: float = 365.0,
+               post_front_mm: Optional[float] = None, cell_pitch_mm: Optional[float] = None,
                full_move: bool = False) -> None:
         """
         Report the outcome of the primitive returned by ``step``.
@@ -1653,7 +1914,9 @@ class Navigator:
         """
         if action.primitive == Primitive.HALT:
             return
-        self._cell_pitch_mm = cell_pitch_mm
+        if cell_pitch_mm is not None:
+            self._cell_pitch_mm = float(cell_pitch_mm)
+        cell_pitch_mm = self._cell_pitch_mm     # every helper below gets the owner's pitch, never None
         if not success and link_lost:
             self.consecutive_failures += 1
             self.fault_reason = "link lost"
@@ -1665,10 +1928,49 @@ class Navigator:
                 self._refuse_arrival(f"rear probe turn failed ({why})")
                 return
             if self.mode == NavMode.SCAN and action.primitive != Primitive.FWD_CELL:
-                self.pose_provisional = True
-                self._scan_incomplete(f"position uncertain after scan turn failed ({why})")
+                self.consecutive_failures += 1
+                if self.consecutive_failures > self.scan_turn_retry_limit:
+                    self.pose_provisional = True
+                    self._scan_incomplete(
+                        f"scan turn failed {self.consecutive_failures} times ({why})")
+                    return
+                # Do not guess whether a timeout happened before or after the physical turn. Stop and consume the
+                # next stationary absolute-heading observation; _step_scan_continue either accepts the measured
+                # cardinal or retries once when the heading proves the robot did not turn.
+                self._scan_failed_turn = (action, self.pose.heading)
+                self.needs_resync = True
+                self._needs_obs = True
                 return
             if action.primitive == Primitive.FWD_CELL and (self.mode == NavMode.SCAN or self.known_only):
+                if self.mode == NavMode.SCAN and (pre_front_mm is not None or post_front_mm is not None):
+                    # The brain supplies stationary pre/post medians for failed primitives too. Use that physical
+                    # ruler before escalating to blind re-localisation: equal ranges prove no motion, while a clear
+                    # >half-cell delta advances the belief and records only the measured crossing. Markov/grid
+                    # localisation is the fallback for genuinely missing/ambiguous evidence, not the first response.
+                    # See Probabilistic Robotics ch. 7-8 (measurement update before active disambiguation):
+                    # https://docs.ufpr.br/~danielsantos/ProbabilisticRobotics.pdf
+                    start_pose = self.pose
+                    decided, advanced, _travelled_mm = self._resolve_partial_travel(
+                        pre_front_mm, post_front_mm, cell_pitch_mm)
+                    if self.status == NavStatus.FAULT:
+                        self.status = NavStatus.SCAN_INCOMPLETE
+                        return
+                    if decided:
+                        self._fwd_hyp = False
+                        self._fwd_candidate = None
+                        self._blind_scan_source = None
+                        self.pose_provisional = False
+                        self.pose_certain = True
+                        if self.scan is not None:
+                            self.scan.pose_provisional = False
+                        for cell_index in range(advanced or 0):
+                            crossed = start_pose.forward(cell_index)
+                            self.record_verified_traversal(crossed.r, crossed.c, crossed.heading)
+                        self.unverified_fwd = 0
+                        self.needs_resync = True
+                        self._needs_obs = True
+                        self._retry = None
+                        return
                 if (
                     self.mode == NavMode.SCAN
                     and action.count == 1
@@ -1715,19 +2017,24 @@ class Navigator:
                     pre_front_mm, post_front_mm, cell_pitch_mm)
                 if self.done:                   # ambiguous evidence latched a safe FAULT
                     return
-                self._fwd_hyp = False           # blocked FWDs never use the score-based advance
+                # With only post-failure evidence, preserve same-cell/one-cell
+                # hypotheses for stationary re-looks; do not translate or write
+                # the map from the post-only band itself.
+                self._fwd_hyp = not decided and post_front_mm is not None
+                self._fwd_candidate = None
                 # --- wall evidence only when the blocker sits at an edge's geometry ---
                 if not self.pose_provisional:
                     self._vote_blocked_edge(start_pose, advanced, travelled_mm, post_front_mm,
                                             cell_pitch_mm, cells)
                 key = (start_pose.r, start_pose.c, start_pose.heading)
+                self._note_stuck_block(key, travelled_mm, post_front_mm, cell_pitch_mm)
                 if key in self._exit_seen:
                     # A collision NEVER seals an exit candidate: just drop its confirmations.
                     self._exit_seen[key] = 0
                 if self.exit_edge == key:
                     self.exit_edge = None
                     self.status = NavStatus.NAVIGATING
-                if self.obstacle_blocks >= 4:
+                if self.obstacle_blocks >= MAX_OBSTACLE_RECOVERY_STOPS:
                     self.fault_reason = f"FWD_CELL blocked repeatedly ({why})"
                     self.status = NavStatus.FAULT
                     return
@@ -1745,17 +2052,27 @@ class Navigator:
                 if self.done:
                     return
             self.consecutive_failures += 1
-            if self.consecutive_failures >= self.max_failures:
+            # Generic timeouts are retried within the same bounded budget even while
+            # exiting. A real wall is reported through OBSTACLE_BLOCKED and remains
+            # governed by the obstacle gate; link loss is final above. This avoids
+            # turning two no-motion timeouts into a false position-ambiguous FAULT.
+            failure_limit = self.max_failures
+            if self.consecutive_failures >= failure_limit:
+                failure_count = (
+                    "twice" if self.consecutive_failures == 2
+                    else f"{self.consecutive_failures} times")
                 if action.primitive == Primitive.FWD_CELL:
                     pos_note = "" if decided else "; position ambiguous"
-                    self.fault_reason = f"{action.primitive} failed twice ({why}){pos_note}"
+                    self.fault_reason = (
+                        f"{action.primitive} failed {failure_count} ({why}){pos_note}")
                 else:
-                    self.fault_reason = f"{action.primitive} failed twice ({why})"
+                    self.fault_reason = f"{action.primitive} failed {failure_count} ({why})"
                 self.status = NavStatus.FAULT
                 return
             self.needs_resync = True
             self._retry = None if advanced else action   # advanced: re-plan, never re-drive blindly
             self._fwd_hyp = action.primitive == Primitive.FWD_CELL and not decided
+            self._fwd_candidate = None
             return
         self.consecutive_failures = 0
         self.obstacle_blocks = 0

@@ -23,8 +23,8 @@ from geometry_msgs.msg import PoseStamped
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import BatteryState, Range
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
-from echomaze_interfaces.srv import CmdWheels, Realign, SetAutonomy
+from std_srvs.srv import SetBool, Trigger
+from echomaze_interfaces.srv import CmdWheels, ConfigureMaze, Realign, SetAutonomy
 
 try:  # /agent/motion (AgentMotion.srv) is served by echomaze_brain._handle_agent_motion. The import stays
     # guarded: an echomaze_interfaces install without the service must not crash the bridge node; the agent's
@@ -33,7 +33,7 @@ try:  # /agent/motion (AgentMotion.srv) is served by echomaze_brain._handle_agen
 except ImportError:  # pragma: no cover - interop window only
     AgentMotion = None
 
-from .server import app, state, apply_brain_state, apply_robot_state
+from .server import app, state, apply_brain_state, apply_robot_state, sonar_mm
 
 
 class EchoMazeUiBridgeNode(Node):
@@ -88,10 +88,12 @@ class EchoMazeUiBridgeNode(Node):
         self.cli_disarm = self.create_client(Trigger, "/disarm")
         self.cli_estop = self.create_client(Trigger, "/estop")
         self.cli_cmd_wheels = self.create_client(CmdWheels, "/cmd_wheels")
+        self.cli_horn = self.create_client(SetBool, "/horn")
         self.cli_maze_start = self.create_client(Trigger, "/maze/start")
         self.cli_maze_stop = self.create_client(Trigger, "/maze/stop")
         self.cli_autonomy = self.create_client(SetAutonomy, "/autonomy/set")
         self.cli_realign = self.create_client(Realign, "/brain/realign")
+        self.cli_configure = self.create_client(ConfigureMaze, "/brain/configure")
         # Agent cell-accurate motion (see the assistant design). echomaze_brain serves it: the same guards and the
         # same /execute_primitive path the Navigator uses. While the brain node is down the client simply never
         # becomes ready and the agent's motion tools refuse with a clear "brain motion service not available"
@@ -133,6 +135,14 @@ class EchoMazeUiBridgeNode(Node):
         request.goal_col = int(goal_col)
         return self.cli_autonomy.call_async(request)
 
+    def call_horn(self, on: bool):
+        """Returns a ROS future (result has .success/.message) or None when the bridge /horn service is absent."""
+        if not self.cli_horn.service_is_ready():
+            return None
+        request = SetBool.Request()
+        request.data = bool(on)
+        return self.cli_horn.call_async(request)
+
     def call_realign(self, row: int, col: int, heading: int):
         """Returns a ROS future (result has .success/.message) or None when the brain service is absent."""
         if not self.cli_realign.service_is_ready():
@@ -140,6 +150,15 @@ class EchoMazeUiBridgeNode(Node):
         request = Realign.Request()
         request.start_row, request.start_col, request.start_heading = int(row), int(col), int(heading)
         return self.cli_realign.call_async(request)
+
+    def call_configure(self, rows: int = 0, cols: int = 0, inner_mm: float = 0.0, wall_mm: float = 0.0):
+        """Brain /brain/configure. rows=0 only reads the current maze. Future or None when absent."""
+        if not self.cli_configure.service_is_ready():
+            return None
+        request = ConfigureMaze.Request()
+        request.rows, request.cols = int(rows), int(cols)
+        request.inner_mm, request.wall_mm = float(inner_mm), float(wall_mm)
+        return self.cli_configure.call_async(request)
 
     def call_agent_motion(self, primitive_type: int, param: int = 0):
         """Agent cell-accurate motion -> brain /agent/motion (AgentMotion.srv).
@@ -166,23 +185,17 @@ class EchoMazeUiBridgeNode(Node):
         state.battery_mv = int(msg.voltage * 1000)
         state.battery_pct = round(msg.percentage * 100.0, 1)
 
+    # All three sonars: a missing echo is reported as 0 ("no reading"), never the last value.
+    # Freezing the last mm made the side sonars look minutes late on the real car (2026-12-08):
+    # a sensor facing open space kept showing whatever it last saw. See server.sonar_mm.
     def _on_range_front(self, msg: Range):
-        if msg.range < msg.max_range:
-            state.front_range_mm = int(msg.range * 1000)
-        else:
-            # Invalid (no echo: nose wedged past a wall face, or out of range). Report 0 =
-            # "front blind" instead of freezing the last valid mm: the firmware refuses
-            # forward in this state (manual sonar gate), and the web must be able to say
-            # WHY the arrows do nothing (found 2026-11-18, S-ESTOP forensics).
-            state.front_range_mm = 0
+        state.front_range_mm = sonar_mm(msg.range, msg.max_range)
 
     def _on_range_left(self, msg: Range):
-        if msg.range < msg.max_range:
-            state.left_range_mm = int(msg.range * 1000)
+        state.left_range_mm = sonar_mm(msg.range, msg.max_range)
 
     def _on_range_right(self, msg: Range):
-        if msg.range < msg.max_range:
-            state.right_range_mm = int(msg.range * 1000)
+        state.right_range_mm = sonar_mm(msg.range, msg.max_range)
 
     def _on_robot_state(self, msg: String):
         apply_robot_state(msg.data)

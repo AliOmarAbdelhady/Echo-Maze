@@ -2,7 +2,7 @@
 
 Stands in for echomaze_bridge + echomaze_brain with the REAL interface names/types that the
 echomaze_ui_bridge node consumes:
-  services : /arm /disarm /estop (std_srvs/Trigger), /cmd_wheels (CmdWheels),
+  services : /arm /disarm /estop (std_srvs/Trigger), /cmd_wheels (CmdWheels), /horn (std_srvs/SetBool),
              /maze/start /maze/stop (Trigger), /autonomy/set (SetAutonomy)
   topics   : /robot_state (String, firmware state), /maze/state (String, brain JSON)
 Firmware-like rules: ARM only from DISARMED/FAULT_*; wheel commands only while ARMED;
@@ -19,8 +19,8 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import String
 from geometry_msgs.msg import PoseStamped
 from rosgraph_msgs.msg import Clock
-from std_srvs.srv import Trigger
-from echomaze_interfaces.srv import CmdWheels, Realign, SetAutonomy
+from std_srvs.srv import SetBool, Trigger
+from echomaze_interfaces.srv import CmdWheels, ConfigureMaze, Realign, SetAutonomy
 
 ROWS, COLS = 8, 8
 
@@ -38,6 +38,7 @@ class FakeRobot(Node):
         self.pose_known = True
         self.wheel_travel_au = 0.0
         self.wheel_cmds = []
+        self.horn_cmds = []      # firmware-like: the horn works in every state (it is not motion)
         self.pub_state = self.create_publisher(String, "/robot_state", 10)
         self.pub_maze = self.create_publisher(String, "/maze/state", 10)
         # Sim ground-truth sources for /api/sim/pose (fixer #8, 2026-11-18): the real
@@ -53,10 +54,13 @@ class FakeRobot(Node):
         self.create_service(Trigger, "/disarm", self._disarm)
         self.create_service(Trigger, "/estop", self._estop)
         self.create_service(CmdWheels, "/cmd_wheels", self._wheels)
+        self.create_service(SetBool, "/horn", self._horn)
         self.create_service(Trigger, "/maze/start", self._maze_start)
         self.create_service(Trigger, "/maze/stop", self._maze_stop)
         self.create_service(SetAutonomy, "/autonomy/set", self._autonomy)
         self.create_service(Realign, "/brain/realign", self._realign)
+        self.create_service(ConfigureMaze, "/brain/configure", self._configure)
+        self.geometry = {"rows": ROWS, "cols": COLS, "inner_mm": 350.0, "wall_mm": 15.0, "pitch_mm": 365.0}
         # Brain heading-frame lifecycle (mirrors echomaze_brain): a fresh DISARMED->ARM after the first ARM
         # invalidates the frame until /brain/realign (accepted only while DISARMED) re-declares it.
         self.frame_valid, self.ever_armed, self.disarmed_after_arm = True, False, False
@@ -110,16 +114,33 @@ class FakeRobot(Node):
         self.scan_path = None
 
     def _realign(self, req, res):
-        if self.fw_state != "DISARMED":
-            res.success, res.message = False, f"realign refused: robot state is {self.fw_state}; DISARM first, then place the robot"
+        if self.fw_state not in ("DISARMED", "ARMED"):   # mirrors the brain: always armed, placed while ARMED too
+            res.success, res.message = False, (f"realign refused: the car is {self.fw_state}; "
+                                               "check that it is switched on and connected, then try again")
         elif req.start_heading not in range(4) or not (0 <= req.start_row < ROWS and 0 <= req.start_col < COLS):
             res.success, res.message = False, "bad cell or heading"
         else:
             self.pose.update(row=req.start_row, col=req.start_col, heading=req.start_heading)
             self.pose_known, self.wheel_travel_au = True, 0.0
             self._halt()
-            self.frame_valid, self.ever_armed, self.disarmed_after_arm = True, False, False
-            res.success, res.message = True, f"placed at ({req.start_row},{req.start_col}); ARM now"
+            self.frame_valid, self.disarmed_after_arm = True, False
+            self.ever_armed = self.fw_state == "ARMED"
+            res.success, res.message = True, f"placed at ({req.start_row},{req.start_col}); pick a mission"
+        return res
+
+    def _configure(self, req, res):
+        """Mirrors brain /brain/configure: rows=0 reads; limits 2..16 cells, inner 300..600, wall 3..50."""
+        if req.rows > 0:
+            if self.stage not in ("IDLE", "ARRIVED", "ESCAPED", "SCAN_COMPLETE", "SCAN_PAUSED", "FAULT"):
+                res.success, res.message = False, "stop the current run before changing the maze"
+                return res
+            if not (2 <= req.rows <= 16 and 2 <= req.cols <= 16 and 300 <= req.inner_mm <= 600
+                    and 3 <= req.wall_mm <= 50):
+                res.success, res.message = False, "maze must be 2..16 cells, inside 300..600 mm, wall 3..50 mm"
+                return res
+            self.geometry = {"rows": int(req.rows), "cols": int(req.cols), "inner_mm": float(req.inner_mm),
+                             "wall_mm": float(req.wall_mm), "pitch_mm": float(req.inner_mm + req.wall_mm)}
+        res.success, res.message = True, json.dumps(self.geometry)
         return res
 
     def _arm(self, req, res):
@@ -161,6 +182,11 @@ class FakeRobot(Node):
                 self.pose_known = False
         res.success = ok
         res.message = "ok" if ok else f"firmware {self.fw_state}: wheels refused"
+        return res
+
+    def _horn(self, req, res):
+        self.horn_cmds.append(bool(req.data))
+        res.success, res.message = True, "Horn on" if req.data else "Horn off"
         return res
 
     def _maze_start(self, req, res):

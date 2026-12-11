@@ -23,7 +23,11 @@ async def _manual(client):
 async def test_get_autonomy_state_shape(client: httpx.AsyncClient, validate_schema):
     r = await client.get("/api/autonomy")
     assert r.status_code == 200
-    validate_schema(r.json(), "autonomy_state")
+    body = r.json()
+    validate_schema(body, "autonomy_state")
+    assert {"pose_known", "pose_provisional"} <= set(body["pose"])
+    assert "cell_pitch_m" in body["maze"]
+    assert {"diagnostics", "decisions", "last_decision", "maze_parts"} <= set(body)
 
 
 @pytest.mark.asyncio
@@ -45,10 +49,18 @@ async def test_bad_autonomy_requests_are_4xx_with_message(client: httpx.AsyncCli
 
 
 @pytest.mark.asyncio
-async def test_autonomy_requires_armed_robot(client: httpx.AsyncClient):
-    await client.post("/api/disarm")
-    r = await client.post("/api/autonomy/start", json={"mode": "ESCAPE"})
-    assert r.status_code == 409 and "ARM" in r.json()["detail"].upper()
+async def test_start_arms_a_placed_robot_itself(client: httpx.AsyncClient, disarm_and_wait):
+    """Owner decision 2026-12-09: no ARM button. A mission tap on a placed, DISARMED robot arms it."""
+    await disarm_and_wait(client)
+    placed = await client.post("/api/brain/realign", json={"start_row": 0, "start_col": 0, "start_heading": 0})
+    assert placed.status_code == 200, placed.text
+    try:
+        r = await client.post("/api/autonomy/start", json={"mode": "ESCAPE"})
+        assert r.status_code in (200, 202), r.text
+        assert (await client.get("/api/status")).json()["armed"] is True
+    finally:
+        await client.post("/api/autonomy/start", json={"mode": "MANUAL"})
+        await disarm_and_wait(client)
 
 
 @pytest.mark.asyncio

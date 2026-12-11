@@ -6,7 +6,7 @@ import pytest
 from echomaze_brain.core.types import CellObservation, Direction, PlannedAction, Pose, Primitive, WallState, heading_from_arm_reference
 from echomaze_brain.core.maze_map import MazeMap
 from echomaze_brain.core.maze_generator import generate_perfect_maze, add_loops_to_maze, simulate_observation
-from echomaze_brain.core.navigator import Navigator, NavMode, NavStatus
+from echomaze_brain.core.navigator import MAX_OBSTACLE_RECOVERY_STOPS, Navigator, NavMode, NavStatus
 
 
 def known_copy(gt):
@@ -178,7 +178,7 @@ def test_escaped_requires_two_clear_cells_and_two_open_side_readings():
 def test_blocked_clear_out_cell_is_a_safe_fault_not_a_false_escape():
     """When the believed exit edge was wrong (side-sonar graze voted a border
     edge OPEN that is really a wall), the clear-out FWD hits the real wall:
-    after two failures the navigator must latch a SAFE FAULT - never declare
+    repeated obstacle-gate stops must latch a SAFE FAULT - never declare
     ESCAPED with the body still inside (the measured 3.5 mm-inside case)."""
     nav = _at_exit()
     _cross_border(nav)
@@ -187,17 +187,14 @@ def test_blocked_clear_out_cell_is_a_safe_fault_not_a_false_escape():
     nav.commit(a, True)                                     # clear-out cell 1 done
     a = nav.step(None)
     assert a.primitive == Primitive.FWD_CELL
-    nav.commit(a, False)                                    # blocked by the real wall
-    # failure path: the re-sense STOP returns an observation (wall ahead), then the retry
+    # Real firmware reports a wall refusal as OBSTACLE_BLOCKED, not a generic timeout.
     blocked_obs = CellObservation(walls={"L": None, "F": True, "R": None})
-    for _ in range(6):
-        a = nav.step(blocked_obs)
-        if a.primitive == Primitive.FWD_CELL:
-            break
-    assert a.primitive == Primitive.FWD_CELL
-    nav.commit(a, False)                                    # blocked again
+    for _ in range(MAX_OBSTACLE_RECOVERY_STOPS):
+        nav.commit(a, False, reason="OBSTACLE", reason_code=1)
+        if not nav.done:
+            nav.step(blocked_obs)
     assert nav.status == NavStatus.FAULT
-    assert "failed twice" in nav.fault_reason
+    assert "blocked repeatedly" in nav.fault_reason
 
 
 def test_escape_not_confirmed_when_side_walls_are_still_there():

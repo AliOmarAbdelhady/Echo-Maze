@@ -31,6 +31,13 @@ async def test_no_ros_command_is_503_with_clear_detail(nr, endpoint, word):
     assert "ROS node absent" in detail and word in detail and "delivered" in detail.lower(), detail
 
 
+async def test_no_ros_horn_is_503_with_clear_detail(nr):
+    r = await nr.post("/api/horn", json={"on": True})
+    assert r.status_code == 503, r.text
+    detail = r.json()["detail"]
+    assert "ROS node absent" in detail and "HORN" in detail and "delivered" in detail.lower(), detail
+
+
 async def test_no_ros_arm_has_no_optimistic_state_change(nr):
     r = await nr.post("/api/arm")
     assert r.status_code == 503
@@ -56,7 +63,7 @@ async def test_no_ros_motion_is_impossible(nr):
     else:
         assert 400 <= t.status_code < 500 or t.status_code == 503, t.text
     a = await nr.post("/api/autonomy/start", json={"mode": "ESCAPE"})
-    assert a.status_code == 409 and "ARM" in a.json()["detail"].upper()
+    assert a.status_code == 503 and "not connected" in a.json()["detail"]
     st = await _status(nr)
     assert st["armed"] is False and st.get("pwm_l", 0) == 0 and st.get("pwm_r", 0) == 0
 

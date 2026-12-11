@@ -120,6 +120,8 @@ class ForeAftUncertainty:
     # half a lane off, close enough to the cell boundary that the head-on beam hits the NEIGHBOUR's wall (replay
     # 1795426103 seed 551644: y 186 mm off the centre, front 56 mm read the wall of the next row).
     lateral_untrusted_sigma_mm: float = 100.0
+    _pre_fwd_sigma_mm: float = field(default=5.0, init=False, repr=False)
+    _last_fwd_unanchored: bool = field(default=False, init=False, repr=False)
 
     # -- growth -------------------------------------------------------------
     def _pivot_p90(self, k: int) -> float:
@@ -135,6 +137,7 @@ class ForeAftUncertainty:
         self.pivots_since_lat_anchor += 1
         self.sigma_mm = self._pivot_p90(self.pivots_since_anchor)
         self.sigma_lat_mm = max(self.sigma_lat_mm, self._pivot_p90(self.pivots_since_lat_anchor))
+        self._last_fwd_unanchored = False
         return self.sigma_mm
 
     def on_turn(self, quarter: bool, front_anchored: bool = False) -> float:
@@ -154,6 +157,8 @@ class ForeAftUncertainty:
         return self.sigma_mm
 
     def on_fwd(self, anchored: bool) -> float:
+        self._pre_fwd_sigma_mm = self.sigma_mm
+        self._last_fwd_unanchored = not anchored
         if anchored:
             self.sigma_mm = self.anchored_sigma_mm
             self.pivots_since_anchor = 0
@@ -161,9 +166,24 @@ class ForeAftUncertainty:
             self.sigma_mm = math.hypot(self.sigma_mm, self.fwd_unanchored_sigma_mm)
         return self.sigma_mm
 
+    def correct_last_fwd(self, travel_error_mm: float, posterior_sigma_mm: float) -> float:
+        """Replace only the last FWD's 45 mm dead-reckoning term with its accepted KF result.
+
+        Earlier pivot/motion uncertainty is deliberately retained. The increment
+        uses a two-sided Gaussian p90 (1.645 sigma) plus the measured travel bias;
+        p90 terms are added conservatively because the car's scrub is heavy-tailed.
+        """
+        if not self._last_fwd_unanchored:
+            return self.sigma_mm
+        measured_p90 = abs(float(travel_error_mm)) + 1.645 * max(0.0, float(posterior_sigma_mm))
+        self.sigma_mm = min(_PIVOT_P90_CAP_MM, self._pre_fwd_sigma_mm + measured_p90)
+        self._last_fwd_unanchored = False
+        return self.sigma_mm
+
     def on_front_anchor(self) -> float:
         self.sigma_mm = self.anchored_sigma_mm
         self.pivots_since_anchor = 0
+        self._last_fwd_unanchored = False
         return self.sigma_mm
 
     def on_side_echo(self, valid_in_corridor: bool) -> float:
@@ -178,6 +198,7 @@ class ForeAftUncertainty:
         self.sigma_lat_mm = self.anchored_sigma_mm
         self.pivots_since_anchor = 0
         self.pivots_since_lat_anchor = 0
+        self._last_fwd_unanchored = False
 
     # -- queries ------------------------------------------------------------
     @property
